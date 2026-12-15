@@ -138,13 +138,34 @@ it('rewinds a consumed body and restores its position', function (): void {
         ->and($body->tell())->toBe(7);
 });
 
-it('records a placeholder for bodies over the parse limit', function (): void {
-    config(['openobserve-logger.http.max_parse_bytes' => 10]);
+it('records a placeholder for bodies over the payload limit', function (): void {
+    config(['openobserve-logger.http.max_payload_bytes' => 10]);
 
     $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/big'), new Response(200, ['Content-Type' => 'text/plain'], str_repeat('a', 20)), 1.0);
 
-    expect($this->testHandler->getRecords()[0]->context['response']['body'])->toBe('[body too large to capture]')
+    expect($this->testHandler->getRecords()[0]->context['response']['body'])->toBe('[Payload too large]')
         ->and($this->testHandler->getRecords()[0]->context['response']['body_bytes'])->toBe(20);
+});
+
+it('reads and redacts a body exactly at the payload limit', function (): void {
+    $json = '{"token":"t0ken-value"}';
+    config(['openobserve-logger.http.max_payload_bytes' => strlen($json)]);
+
+    $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/exact'), new Response(200, ['Content-Type' => 'application/json'], $json), 1.0);
+
+    $context = $this->testHandler->getRecords()[0]->context['response'];
+
+    expect($context['body'])->not->toBe('[Payload too large]')
+        ->and($context['body'])->not->toContain('t0ken-value')
+        ->and($context['body'])->toContain('token')
+        ->and($context['body_bytes'])->toBe(strlen($json));
+});
+
+it('defaults the payload limit to 1 MB', function (): void {
+    $defaults = require __DIR__ . '/../../config/openobserve-logger.php';
+
+    expect($defaults['http']['max_payload_bytes'])->toBe(1048576)
+        ->and(config('openobserve-logger.http.max_payload_bytes'))->toBe(1048576);
 });
 
 it('truncates after redacting', function (): void {

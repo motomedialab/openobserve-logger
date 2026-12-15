@@ -17,7 +17,7 @@ return [
         'enabled' => (bool) env('OPENOBSERVE_HTTP_CAPTURE', false),
         'channel' => env('OPENOBSERVE_HTTP_CAPTURE_CHANNEL', 'openobserve'),
         'max_body_bytes' => (int) env('OPENOBSERVE_HTTP_MAX_BODY_BYTES', 65536),
-        'max_parse_bytes' => 2097152,
+        'max_payload_bytes' => (int) env('OPENOBSERVE_HTTP_MAX_PAYLOAD_BYTES', 1048576),
         'redact' => [
             'headers' => [
                 'authorization',

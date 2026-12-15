@@ -44,6 +44,7 @@ Set these in your `.env` file:
 | `OPENOBSERVE_HTTP_CAPTURE`         | `false`       | Record outbound HTTP calls.                                  |
 | `OPENOBSERVE_HTTP_CAPTURE_CHANNEL` | `openobserve` | The log channel that recorded calls are written to.          |
 | `OPENOBSERVE_HTTP_MAX_BODY_BYTES`  | `65536`       | Maximum body size stored per request or response.            |
+| `OPENOBSERVE_HTTP_MAX_PAYLOAD_BYTES` | `1048576`   | Bodies larger than this are not read or redacted, and are logged as `[Payload too large]`. |
 
 The published config file also holds:
 
@@ -55,7 +56,7 @@ The published config file also holds:
 | `level`            | `debug` | The minimum level sent. Records below it are dropped.                       |
 | `failure_cooldown` | `30`    | Seconds to stop sending after a failed ingest. `0` turns the pause off.     |
 
-It also holds `http.max_parse_bytes` and the `http.redact` lists.
+It also holds the `http.redact` lists.
 
 If `OPENOBSERVE_URL` is empty, the channel is created but discards everything.
 
@@ -224,13 +225,13 @@ To change them, publish the config and edit `http.redact`. Your list replaces th
 ### Body limits and placeholders
 
 - Bodies are redacted first, then cut to `http.max_body_bytes` (64 KB by default). A cut body ends with `…[truncated]`.
-- Bodies larger than `http.max_parse_bytes` (2 MB by default) are not read at all. The body is `[body too large to capture]`.
+- Bodies larger than `http.max_payload_bytes` (1 MB by default) are not read or redacted. The body is `[Payload too large]`.
 - Binary content types, such as images or PDFs, are stored as `[binary image/png]`.
 - Streams that cannot be rewound are stored as `[stream not captured]`, so the recorder never consumes a body your code still needs.
 
 `body_bytes` always holds the real size, when it is known.
 
-Capture has a cost. Every text body up to `http.max_parse_bytes` is read and parsed so it can be redacted, on the request's own thread. Lower `max_parse_bytes` if you capture endpoints with large payloads.
+Capture has a cost. Every text body up to `http.max_payload_bytes` (1 MB by default) is read and parsed so it can be redacted, on the request's own thread. Lower `OPENOBSERVE_HTTP_MAX_PAYLOAD_BYTES` if you capture endpoints with large payloads.
 
 ## OpenObserve setup
 

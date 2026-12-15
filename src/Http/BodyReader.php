@@ -31,16 +31,16 @@ final readonly class BodyReader
             return ['body' => '[stream not captured]', 'bytes' => $size];
         }
 
-        $maxParseBytes = (int) $this->config->get('openobserve-logger.http.max_parse_bytes');
+        $maxPayloadBytes = (int) $this->config->get('openobserve-logger.http.max_payload_bytes');
 
-        if ($size !== null && $size > $maxParseBytes) {
-            return ['body' => '[body too large to capture]', 'bytes' => $size];
+        if ($size !== null && $size > $maxPayloadBytes) {
+            return ['body' => '[Payload too large]', 'bytes' => $size];
         }
 
-        $contents = $this->readFromStart($body, $maxParseBytes + 1);
+        $contents = $this->readFromStart($body, $maxPayloadBytes + 1);
 
-        if (strlen($contents) > $maxParseBytes) {
-            return ['body' => '[body too large to capture]', 'bytes' => $size];
+        if (strlen($contents) > $maxPayloadBytes) {
+            return ['body' => '[Payload too large]', 'bytes' => $size];
         }
 
         if ($contents === '') {
