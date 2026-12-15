@@ -16,7 +16,6 @@ use Psr\Http\Message\ResponseInterface;
 use Motomedialab\OpenObserveLogger\Logging\BufferRegistry;
 use Motomedialab\OpenObserveLogger\Http\RecordingStripeClient;
 use Motomedialab\OpenObserveLogger\Http\CaptureFailureReporter;
-use Motomedialab\OpenObserveLogger\Http\OutboundRequestRecorder;
 use Motomedialab\OpenObserveLogger\Http\GuzzleRecordingMiddleware;
 
 final class OpenObserveLogger
@@ -102,7 +101,7 @@ final class OpenObserveLogger
 
         ApiRequestor::setHttpClient($current instanceof RecordingStripeClient
             ? $current->named($client)
-            : new RecordingStripeClient($current, resolve(OutboundRequestRecorder::class), $client));
+            : new RecordingStripeClient($current, client: $client));
     }
 
     /**

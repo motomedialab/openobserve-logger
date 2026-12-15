@@ -10,12 +10,13 @@ use Psr\Log\LogLevel;
 use Illuminate\Support\Str;
 use Psr\Log\LoggerInterface;
 use UnexpectedValueException;
+use Illuminate\Log\LogManager;
+use Illuminate\Container\Container;
 use Psr\Http\Message\StreamInterface;
 use Illuminate\Contracts\Auth\Factory;
 use Psr\Http\Message\RequestInterface;
 use Illuminate\Support\Facades\Context;
 use Psr\Http\Message\ResponseInterface;
-use Illuminate\Contracts\Foundation\Application;
 use Motomedialab\OpenObserveLogger\OpenObserveLogger;
 
 final readonly class OutboundRequestRecorder
@@ -23,8 +24,7 @@ final readonly class OutboundRequestRecorder
     public function __construct(
         private Redactor $redactor,
         private BodyReader $bodyReader,
-        private LoggerInterface $logger,
-        private Application $app,
+        private ?LoggerInterface $logger = null,
     ) {
         //
     }
@@ -45,7 +45,7 @@ final readonly class OutboundRequestRecorder
             $uri = $request->getUri();
             $message = sprintf('%s %s%s %s', $request->getMethod(), $uri->getHost(), $uri->getPath(), $response?->getStatusCode() ?? 'failed');
 
-            $this->logger->log($this->level($response), $message, $this->tap([
+            $this->logger()->log($this->level($response), $message, $this->tap([
                 'client' => $client,
                 'outcome' => $this->outcome($response)->value,
                 'trace_id' => $this->traceId(),
@@ -59,6 +59,15 @@ final readonly class OutboundRequestRecorder
         } catch (Throwable $throwable) {
             CaptureFailureReporter::report($throwable);
         }
+    }
+
+    /**
+     * Resolved for each record from the current container, so a recorder never writes to the logger of an
+     * application that has since been replaced, such as a previous Octane request or test.
+     */
+    private function logger(): LoggerInterface
+    {
+        return $this->logger ?? Container::getInstance()->make(LogManager::class)->channel(config('openobserve-logger.http.channel'));
     }
 
     private function clientName(string $client, RequestInterface $request): string
@@ -124,11 +133,13 @@ final readonly class OutboundRequestRecorder
     private function userId(): int|string|null
     {
         try {
-            if (! $this->app->bound('auth')) {
+            $container = Container::getInstance();
+
+            if (! $container->bound('auth')) {
                 return null;
             }
 
-            $auth = $this->app->make(Factory::class)->guard();
+            $auth = $container->make(Factory::class)->guard();
 
             return $auth->hasUser() ? $auth->id() : null;
         } catch (Throwable $throwable) {
@@ -175,13 +186,13 @@ final readonly class OutboundRequestRecorder
      */
     private function origin(): array
     {
-        $job = Context::getHidden('openobserve_job');
+        $job = JobOriginStack::current();
 
-        if (is_string($job)) {
+        if ($job !== null) {
             return ['type' => 'job', 'name' => $job];
         }
 
-        if ($this->app->runningInConsole()) {
+        if (app()->runningInConsole()) {
             return ['type' => 'console', 'name' => (string) ($_SERVER['argv'][1] ?? 'unknown')];
         }
 

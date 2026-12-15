@@ -6,6 +6,7 @@ use Monolog\Logger;
 use JMac\Testing\Double;
 use Stripe\ApiRequestor;
 use Monolog\Handler\TestHandler;
+use Illuminate\Support\Facades\Log;
 use Stripe\Util\CaseInsensitiveArray;
 use Stripe\HttpClient\ClientInterface;
 use Stripe\Exception\ApiConnectionException;
@@ -19,7 +20,7 @@ beforeEach(function (): void {
     config(['openobserve-logger.http.enabled' => true]);
 
     $this->testHandler = new TestHandler();
-    $this->recorder = new OutboundRequestRecorder(resolve(Redactor::class), resolve(BodyReader::class), new Logger('outbound', [$this->testHandler]), app());
+    $this->recorder = new OutboundRequestRecorder(resolve(Redactor::class), resolve(BodyReader::class), new Logger('outbound', [$this->testHandler]));
 });
 
 afterEach(function (): void {
@@ -186,4 +187,24 @@ it('reports a stripe call that cannot be recorded to the emergency log', functio
     $emergencyLog = captureErrorLog(fn () => (new RecordingStripeClient($inner, $this->recorder))->request('post', 'https://api.stripe.test/v1/refunds', ["X-Bad: line\nbreak"], [], false));
 
     expect($emergencyLog)->toContain('OpenObserve HTTP capture failed:');
+});
+
+it('records to the log channel of the current app after the app is refreshed', function (): void {
+    $inner = Double::for(ClientInterface::class);
+    $inner->allows('request')->returns(['{}', 200, new CaseInsensitiveArray()]);
+    ApiRequestor::setHttpClient($inner);
+    $useTestChannel = function (): TestHandler {
+        config(['openobserve-logger.http.channel' => 'outbound', 'logging.channels.outbound' => ['driver' => 'monolog', 'handler' => TestHandler::class]]);
+
+        return Log::channel('outbound')->getLogger()->getHandlers()[0];
+    };
+    $oldHandler = $useTestChannel();
+    OpenObserveLogger::captureStripe();
+
+    $this->refreshApplication();
+    $newHandler = $useTestChannel();
+    configuredStripeClient()->request('get', 'https://api.stripe.test/v1/charges', [], [], false);
+
+    expect($oldHandler->getRecords())->toBeEmpty()
+        ->and($newHandler->getRecords())->toHaveCount(1);
 });

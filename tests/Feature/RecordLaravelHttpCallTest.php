@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Monolog\Logger;
 use GuzzleHttp\Client;
+use JMac\Testing\Double;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Psr7\Request;
@@ -12,12 +13,15 @@ use GuzzleHttp\TransferStats;
 use GuzzleHttp\Promise\Create;
 use Monolog\Handler\TestHandler;
 use GuzzleHttp\Handler\MockHandler;
+use Illuminate\Contracts\Queue\Job;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Context;
+use Illuminate\Queue\Events\JobProcessed;
 use GuzzleHttp\Exception\ConnectException;
 use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Events\RequestSending;
 use Motomedialab\OpenObserveLogger\Http\Redactor;
@@ -34,12 +38,13 @@ use Motomedialab\OpenObserveLogger\OpenObserveLoggerServiceProvider;
 use Motomedialab\OpenObserveLogger\Tests\Fixtures\CallsExampleApiJob;
 use Motomedialab\OpenObserveLogger\Http\Listeners\RecordLaravelHttpCall;
 use Motomedialab\OpenObserveLogger\Tests\Fixtures\CallsExampleApiThenThrowsJob;
+use Motomedialab\OpenObserveLogger\Tests\Fixtures\CallsExampleApiAroundChildJob;
 
 function bindRecorderWithHandler(TestHandler $testHandler): void
 {
     config(['openobserve-logger.http.enabled' => true]);
 
-    app()->instance(OutboundRequestRecorder::class, new OutboundRequestRecorder(resolve(Redactor::class), resolve(BodyReader::class), new Logger('outbound', [$testHandler]), app()));
+    app()->instance(OutboundRequestRecorder::class, new OutboundRequestRecorder(resolve(Redactor::class), resolve(BodyReader::class), new Logger('outbound', [$testHandler])));
 }
 
 function captureOpenObserve(array &$history, int $responses = 1): void
@@ -145,7 +150,7 @@ it('flushes to openobserve when a queued job finishes', function (): void {
         ->and($payload)->toHaveCount(1)
         ->and($payload[0]['origin'])->toBe(['type' => 'job', 'name' => CallsExampleApiJob::class])
         ->and($payload[0]['app'])->toBe(config('app.name'))
-        ->and(Context::getHidden('openobserve_job'))->toBeNull();
+        ->and(Context::getHidden('openobserve_jobs'))->toBeNull();
 });
 
 it('flushes and clears the job origin when a job throws', function (): void {
@@ -159,7 +164,7 @@ it('flushes and clears the job origin when a job throws', function (): void {
 
     expect($history)->toHaveCount(1)
         ->and($payload[0]['origin'])->toBe(['type' => 'job', 'name' => CallsExampleApiThenThrowsJob::class])
-        ->and(Context::getHidden('openobserve_job'))->toBeNull();
+        ->and(Context::getHidden('openobserve_jobs'))->toBeNull();
 });
 
 it('logs to the configured capture channel', function (): void {
@@ -184,7 +189,7 @@ it('keeps default redaction when the published config has a partial http section
     config(['openobserve-logger' => ['http' => $published]]);
     (new OpenObserveLoggerServiceProvider($this->app))->register();
     $testHandler = new TestHandler();
-    $recorder = new OutboundRequestRecorder(resolve(Redactor::class), resolve(BodyReader::class), new Logger('outbound', [$testHandler]), app());
+    $recorder = new OutboundRequestRecorder(resolve(Redactor::class), resolve(BodyReader::class), new Logger('outbound', [$testHandler]));
 
     $recorder->record(
         'laravel-http',
@@ -325,4 +330,47 @@ it('fills in the new http settings when the published config leaves them out', f
         'capture_laravel_client' => true,
         'record_bodies' => true,
     ]);
+});
+
+it('keeps the parent job as the origin after a sync child job finishes', function (string $child, string $childUrl): void {
+    bindRecorderWithHandler($this->testHandler);
+    config(['queue.default' => 'sync']);
+    Http::fake(['api.example.test/*' => Http::response('ok')]);
+
+    Bus::dispatch(new CallsExampleApiAroundChildJob($child));
+
+    $records = array_map(fn ($record): array => [$record->context['request']['path'], $record->context['origin']['name']], $this->testHandler->getRecords());
+
+    expect($records)->toBe([[$childUrl, $child], ['/after-child', CallsExampleApiAroundChildJob::class]])
+        ->and(Context::getHidden('openobserve_jobs'))->toBeNull();
+})->with([
+    'child finishes' => [CallsExampleApiJob::class, '/from-job'],
+    'child throws and fails' => [CallsExampleApiThenThrowsJob::class, '/from-failing-job'],
+]);
+
+it('starts a queued job with only its own name, whatever stack the payload carried', function (): void {
+    bindRecorderWithHandler($this->testHandler);
+    Http::fake(['api.example.test/*' => Http::response('ok')]);
+    Context::addHidden('openobserve_jobs', ['App\\Jobs\\ParentJob']);
+    $job = Double::for(Job::class);
+    $job->allows('resolveName')->returns('App\\Jobs\\ChildJob');
+
+    event(new JobProcessing('redis', $job));
+    $stackWhileRunning = Context::getHidden('openobserve_jobs');
+    Http::get('https://api.example.test/child');
+    event(new JobProcessed('redis', $job));
+
+    expect($stackWhileRunning)->toBe(['App\\Jobs\\ChildJob'])
+        ->and($this->testHandler->getRecords()[0]->context['origin'])->toBe(['type' => 'job', 'name' => 'App\\Jobs\\ChildJob'])
+        ->and(Context::getHidden('openobserve_jobs'))->toBeNull();
+});
+
+it('builds a new recorder for each request scope', function (): void {
+    $first = resolve(OutboundRequestRecorder::class);
+
+    expect(resolve(OutboundRequestRecorder::class))->toBe($first);
+
+    app()->forgetScopedInstances();
+
+    expect(resolve(OutboundRequestRecorder::class))->not->toBe($first);
 });

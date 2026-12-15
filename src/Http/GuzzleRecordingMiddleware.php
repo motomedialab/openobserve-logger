@@ -7,6 +7,7 @@ namespace Motomedialab\OpenObserveLogger\Http;
 use Closure;
 use Throwable;
 use GuzzleHttp\Promise\Create;
+use Illuminate\Container\Container;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use GuzzleHttp\Promise\PromiseInterface;
@@ -27,7 +28,7 @@ final readonly class GuzzleRecordingMiddleware
             }
 
             try {
-                $recorder = $this->recorder ?? resolve(OutboundRequestRecorder::class);
+                $recorder = $this->recorder ?? Container::getInstance()->make(OutboundRequestRecorder::class);
             } catch (Throwable $throwable) {
                 CaptureFailureReporter::report($throwable);
 

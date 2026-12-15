@@ -14,11 +14,13 @@ use Monolog\Handler\NullHandler;
 use Illuminate\Queue\Jobs\SyncJob;
 use Monolog\Handler\BufferHandler;
 use GuzzleHttp\Handler\MockHandler;
+use Illuminate\Container\Container;
 use Illuminate\Support\Facades\Log;
 use Monolog\Processor\TagProcessor;
 use Monolog\Formatter\JsonFormatter;
 use Monolog\Formatter\LineFormatter;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Queue\Events\JobFailed;
 use Illuminate\Contracts\Cache\Factory;
 use Monolog\Processor\ProcessIdProcessor;
@@ -946,4 +948,85 @@ it('flushes every buffer through the public flush method', function (): void {
     app(BufferRegistry::class)->track($buffer);
 
     OpenObserveLogger::flush();
+});
+
+function trackedBuffers(BufferRegistry $registry): int
+{
+    return count((new ReflectionProperty($registry, 'handlers'))->getValue($registry));
+}
+
+it('flushes the buffers of the container handling the request, like an octane sandbox', function (): void {
+    $sandbox = clone $this->app;
+    $sandbox->instance(BufferRegistry::class, new BufferRegistry(resolve(EmergencyReporter::class)));
+    $buffer = Double::for(BufferHandler::class);
+    $buffer->expects('flush');
+    $sandbox->make(BufferRegistry::class)->track($buffer);
+
+    Container::setInstance($sandbox);
+
+    try {
+        $this->app->terminate();
+    } finally {
+        Container::setInstance($this->app);
+    }
+});
+
+it('flushes buffers when octane finishes a request, task or tick', function (string $event): void {
+    if (! class_exists('Laravel\Octane\Events\RequestTerminated')) {
+        require_once __DIR__ . '/../Fixtures/OctaneEvents.php';
+    }
+
+    Event::forget($event);
+    (new OpenObserveLoggerServiceProvider($this->app))->boot();
+    $buffer = Double::for(BufferHandler::class);
+    $buffer->expects('flush');
+    resolve(BufferRegistry::class)->track($buffer);
+
+    event(new $event());
+})->with(['Laravel\Octane\Events\RequestTerminated', 'Laravel\Octane\Events\TaskTerminated', 'Laravel\Octane\Events\TickTerminated']);
+
+it('lets go of the buffers of channels that are no longer used', function (): void {
+    config(['openobserve-logger.url' => 'https://o2.example.test', 'logging.channels.unused' => ['driver' => 'openobserve']]);
+    $registry = resolve(BufferRegistry::class);
+
+    Log::build(['driver' => 'openobserve', 'stream' => 'first']);
+    Log::build(['driver' => 'openobserve', 'stream' => 'second']);
+    Log::channel('unused');
+    Log::forgetChannel('unused');
+    gc_collect_cycles();
+    $registry->flush();
+
+    expect(trackedBuffers($registry))->toBe(1);
+});
+
+it('still flushes the buffer of a channel the log manager holds', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200)], $history);
+    config(['openobserve-logger.url' => 'https://o2.example.test']);
+
+    Log::channel('openobserve')->info('x');
+    gc_collect_cycles();
+    resolve(BufferRegistry::class)->flush();
+
+    expect($history)->toHaveCount(1);
+});
+
+it('does not resolve the queue manager when it boots', function (): void {
+    expect($this->app->resolved('queue'))->toBeFalse();
+});
+
+it('does not read the package config again when the config is cached', function (): void {
+    $cachedConfig = $this->app->getCachedConfigPath();
+    file_put_contents($cachedConfig, '<?php return [];');
+    $this->app->instance('config_loaded_from_cache', true);
+
+    try {
+        config(['openobserve-logger' => ['http' => ['enabled' => true]]]);
+
+        (new OpenObserveLoggerServiceProvider($this->app))->register();
+
+        expect(config('openobserve-logger.http'))->toBe(['enabled' => true]);
+    } finally {
+        unlink($cachedConfig);
+    }
 });

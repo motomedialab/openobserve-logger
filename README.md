@@ -452,11 +452,32 @@ A batch is sent:
 1. when the buffer reaches `buffer_limit` records (50 by default), unless `buffer_limit` is `0`;
 2. after the HTTP response has been sent to the user;
 3. after each queue job finishes, whether it succeeds, throws or fails;
-4. when PHP shuts down.
+4. under Laravel Octane, after each request, task and tick;
+5. when PHP shuts down.
 
 Because of step 2, sending logs does not slow down the response your users see.
 
 Because of step 3, records written inside a queue job reach OpenObserve as soon as that job ends, not when the worker stops.
+
+Step 3 uses Laravel's queue events (`JobProcessed`, `JobExceptionOccurred` and `JobFailed`).
+Listening to them does not load the queue, so HTTP requests that never touch the queue stay as fast as before.
+
+A job run synchronously, with `dispatchSync()` or the `sync` driver, is a job too.
+Its records are sent when it finishes, even if it runs inside another job.
+
+### Laravel Octane
+
+Octane keeps your app in memory and handles each request in a fresh copy of it.
+
+The package works with Octane without any setup:
+
+- buffers are sent at the end of every request, task and tick;
+- each request records outbound calls to its own copy of the app, never to an earlier one;
+- channels that are no longer used can be freed from memory.
+
+> **Note**
+> Octane is not a dependency of this package.
+> Its events are only listened to when Octane is installed.
 
 ### How a batch is sent
 
@@ -479,7 +500,7 @@ Records keep their order, and a single record bigger than the limit is sent in a
 | `buffer_limit` | What happens |
 |---|---|
 | A positive number | A batch is sent each time the buffer holds that many records. |
-| `0` | No limit. Records are only sent at steps 2 to 4 above. |
+| `0` | No limit. Records are only sent at steps 2 to 5 above. |
 | A negative number | Treated as `0`. |
 | Left out, or `null`, on a channel | The package `buffer_limit` is used. |
 
@@ -489,6 +510,8 @@ Records keep their order, and a single record bigger than the limit is sent in a
 > Use a positive limit there, or flush the buffers yourself as shown below.
 
 ### Long-running processes
+
+Queue workers and Octane are flushed for you, as described above.
 
 Other long-running processes, such as `schedule:work` or your own daemons, are not flushed between tasks.
 
@@ -503,6 +526,13 @@ OpenObserveLogger::flush();
 ```
 
 This sends everything held by every OpenObserve channel.
+
+The package only holds channels weakly.
+A channel you build with `Log::build()` or remove with `Log::forgetChannel()` is freed once nothing else uses it.
+
+> **Note**
+> Once a channel has written a record, Monolog keeps its buffer until PHP shuts down, so it can send what is left.
+> In a long-running process, prefer named channels from `config/logging.php` to building new ones over and over.
 
 ---
 
@@ -661,7 +691,7 @@ If there was no response, it ends with `failed` instead of a status code.
 | `client` | The client name. See [Naming clients](#naming-clients). |
 | `outcome` | `success`, `http_error` (status 400 or above) or `connection_failed`. |
 | `trace_id` | An ID shared by every call in the same request, job or command. |
-| `origin` | Where the call came from: `type` (`http`, `job` or `console`) and `name` (route name, job class or command). |
+| `origin` | Where the call came from: `type` (`http`, `job` or `console`) and `name` (route name, job class or command). For a job, this is the job that is running. Once a job run with `dispatchSync()` returns, calls are recorded against the job that ran it again. |
 | `user_id` | The logged-in user's ID, if they have already been loaded. |
 | `duration_ms` | How long the call took, in milliseconds, rounded to 2 decimal places. `null` if it is not known. |
 | `request` | `method`, `url`, `host`, `path`, `headers`, `body` and `body_bytes`. |
@@ -836,6 +866,8 @@ See [Where the emergency log is](#where-the-emergency-log-is).
 ### Following a call across a queued job
 
 When a request or job dispatches a queued job, the job carries the same `trace_id`.
+
+Its `origin` is always the queued job itself, never the job or request that dispatched it.
 
 Search OpenObserve for one `trace_id` to see every call from the original request and the jobs it started.
 

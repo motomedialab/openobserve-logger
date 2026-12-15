@@ -8,18 +8,21 @@ use Override;
 use Monolog\Logger;
 use GuzzleHttp\Client;
 use Illuminate\Log\LogManager;
-use Illuminate\Support\Facades\Log;
+use Illuminate\Container\Container;
 use Illuminate\Support\Facades\Event;
-use Illuminate\Support\Facades\Queue;
-use Illuminate\Support\Facades\Context;
+use Illuminate\Queue\Events\JobFailed;
 use Illuminate\Support\ServiceProvider;
+use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Http\Client\Events\RequestSending;
+use Illuminate\Queue\Events\JobExceptionOccurred;
 use Motomedialab\OpenObserveLogger\Http\Redactor;
 use Illuminate\Http\Client\Events\ConnectionFailed;
 use Illuminate\Http\Client\Events\ResponseReceived;
 use Motomedialab\OpenObserveLogger\Http\BodyReader;
+use Motomedialab\OpenObserveLogger\Http\JobOriginStack;
+use Illuminate\Contracts\Foundation\CachesConfiguration;
 use Motomedialab\OpenObserveLogger\Logging\BufferRegistry;
 use Motomedialab\OpenObserveLogger\Http\PendingRequestTimer;
 use Motomedialab\OpenObserveLogger\Logging\EmergencyReporter;
@@ -29,11 +32,23 @@ use Motomedialab\OpenObserveLogger\Http\Listeners\RecordLaravelHttpCall;
 
 final class OpenObserveLoggerServiceProvider extends ServiceProvider
 {
+    /**
+     * Named as strings so Octane stays optional.
+     */
+    private const array OCTANE_EVENTS = [
+        'Laravel\\Octane\\Events\\RequestTerminated',
+        'Laravel\\Octane\\Events\\TaskTerminated',
+        'Laravel\\Octane\\Events\\TickTerminated',
+    ];
+
     #[Override]
     public function register(): void
     {
         $this->mergeConfigFrom(__DIR__ . '/../config/openobserve-logger.php', 'openobserve-logger');
-        $this->fillMissingHttpConfig();
+
+        if (! ($this->app instanceof CachesConfiguration && $this->app->configurationIsCached())) {
+            $this->fillMissingHttpConfig();
+        }
 
         if (! config()->has('logging.channels.openobserve')) {
             config()->set('logging.channels.openobserve', ['driver' => 'openobserve']);
@@ -51,11 +66,9 @@ final class OpenObserveLoggerServiceProvider extends ServiceProvider
             $app->make(EmergencyReporter::class),
         ));
 
-        $this->app->singleton(OutboundRequestRecorder::class, fn (Application $app): OutboundRequestRecorder => new OutboundRequestRecorder(
-            resolve(Redactor::class),
-            resolve(BodyReader::class),
-            Log::channel(config('openobserve-logger.http.channel')),
-            $app,
+        $this->app->scoped(OutboundRequestRecorder::class, fn (Application $app): OutboundRequestRecorder => new OutboundRequestRecorder(
+            $app->make(Redactor::class),
+            $app->make(BodyReader::class),
         ));
 
         $this->callAfterResolving('log', function (LogManager $log): void {
@@ -67,14 +80,25 @@ final class OpenObserveLoggerServiceProvider extends ServiceProvider
     {
         $this->publishes([__DIR__ . '/../config/openobserve-logger.php' => config_path('openobserve-logger.php')], 'openobserve-logger-config');
 
+        // Resolved now so the registry lives in the base container and is shared by every Octane sandbox cloned from it.
+        $this->app->make(BufferRegistry::class);
+
         $this->app->terminating($this->flushBuffers(...));
 
-        Queue::after($this->finishJob(...));
-        Queue::exceptionOccurred($this->finishJob(...));
-        Queue::failing($this->finishJob(...));
+        $jobs = new JobOriginStack();
+
+        Event::listen([JobProcessed::class, JobExceptionOccurred::class, JobFailed::class], function (JobProcessed|JobExceptionOccurred|JobFailed $event) use ($jobs): void {
+            $this->flushBuffers();
+
+            $jobs->finish($event->job);
+        });
+
+        if (class_exists(OpenObserveLoggerServiceProvider::OCTANE_EVENTS[0])) {
+            Event::listen(OpenObserveLoggerServiceProvider::OCTANE_EVENTS, $this->flushBuffers(...));
+        }
 
         if (config('openobserve-logger.http.enabled')) {
-            $this->captureHttpClient();
+            $this->captureHttpClient($jobs);
         }
     }
 
@@ -89,28 +113,24 @@ final class OpenObserveLoggerServiceProvider extends ServiceProvider
         config()->set('openobserve-logger.http', $http + $defaults['http']);
     }
 
-    private function captureHttpClient(): void
+    private function captureHttpClient(JobOriginStack $jobs): void
     {
         if (config('openobserve-logger.http.capture_laravel_client', true)) {
             Event::listen([RequestSending::class, ResponseReceived::class, ConnectionFailed::class], RecordLaravelHttpCall::class);
         }
 
-        Queue::before(function (JobProcessing $event): void {
-            Context::addHidden('openobserve_job', $event->job->resolveName());
-        });
+        Event::listen(JobProcessing::class, fn (JobProcessing $event) => $jobs->start($event->job));
     }
 
-    private function finishJob(): void
-    {
-        $this->flushBuffers();
-
-        Context::forgetHidden('openobserve_job');
-    }
-
+    /**
+     * Uses the current container rather than the one this provider booted with, which Octane clones for each request.
+     */
     private function flushBuffers(): void
     {
-        if ($this->app->resolved(BufferRegistry::class)) {
-            $this->app->make(BufferRegistry::class)->flush();
+        $container = Container::getInstance();
+
+        if ($container->resolved(BufferRegistry::class)) {
+            $container->make(BufferRegistry::class)->flush();
         }
     }
 }

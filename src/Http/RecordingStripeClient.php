@@ -8,13 +8,18 @@ use Throwable;
 use Stripe\Util\Util;
 use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
+use Illuminate\Container\Container;
 use Psr\Http\Message\RequestInterface;
 use Stripe\HttpClient\ClientInterface;
 use Stripe\Exception\ApiConnectionException;
 
 final readonly class RecordingStripeClient implements ClientInterface
 {
-    public function __construct(private ClientInterface $inner, private OutboundRequestRecorder $recorder, private string $client = 'stripe')
+    /**
+     * Stripe keeps this client in a static property, so it can outlive the application that wired it. Without a
+     * recorder, one is resolved from the current container for every call.
+     */
+    public function __construct(private ClientInterface $inner, private ?OutboundRequestRecorder $recorder = null, private string $client = 'stripe')
     {
         //
     }
@@ -65,7 +70,7 @@ final readonly class RecordingStripeClient implements ClientInterface
             $request = $this->psrRequest((string) $method, (string) $absUrl, (array) $headers, (array) $params, (bool) $hasFile, (string) $apiMode);
             $response = $result === null ? null : new Response((int) $result[1], $this->plainHeaders($result[2]), (string) $result[0]);
 
-            $this->recorder->record($this->client, $request, $response, $durationMs, $exception);
+            ($this->recorder ?? Container::getInstance()->make(OutboundRequestRecorder::class))->record($this->client, $request, $response, $durationMs, $exception);
         } catch (Throwable $throwable) {
             CaptureFailureReporter::report($throwable);
         }

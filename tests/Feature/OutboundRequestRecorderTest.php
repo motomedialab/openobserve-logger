@@ -27,7 +27,7 @@ beforeEach(function (): void {
     config(['openobserve-logger.http.enabled' => true]);
 
     $this->testHandler = new TestHandler();
-    $this->recorder = new OutboundRequestRecorder(resolve(Redactor::class), resolve(BodyReader::class), new Logger('outbound', [$this->testHandler]), app());
+    $this->recorder = new OutboundRequestRecorder(resolve(Redactor::class), resolve(BodyReader::class), new Logger('outbound', [$this->testHandler]));
 });
 
 afterEach(function (): void {
@@ -100,7 +100,7 @@ it('does nothing when disabled', function (): void {
 it('never throws when the logger throws', function (): void {
     $logger = Double::for(LoggerInterface::class);
     $logger->allows('log')->throws(new RuntimeException('logger down'));
-    $recorder = new OutboundRequestRecorder(resolve(Redactor::class), resolve(BodyReader::class), $logger, app());
+    $recorder = new OutboundRequestRecorder(resolve(Redactor::class), resolve(BodyReader::class), $logger);
 
     expect(fn () => $recorder->record('laravel-http', new Request('GET', 'https://api.example.test/ping'), new Response(200), 1.0))
         ->not->toThrow(Throwable::class);
@@ -200,8 +200,8 @@ it('uses the hidden openobserve trace id', function (): void {
     expect($this->testHandler->getRecords()[0]->context['trace_id'])->toBe('trace-abc');
 });
 
-it('records a job origin from the hidden context', function (): void {
-    Context::addHidden('openobserve_job', 'Tests\\Fixtures\\SyncStock');
+it('records the innermost running job as the origin', function (): void {
+    Context::addHidden('openobserve_jobs', ['Tests\\Fixtures\\ImportOrders', 'Tests\\Fixtures\\SyncStock']);
 
     $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/one'), new Response(200), 1.0);
 
@@ -445,7 +445,7 @@ it('passes the mapped client name to recordHttpUsing', function (): void {
 it('reports each distinct capture failure to the emergency log once', function (): void {
     $logger = Double::for(LoggerInterface::class);
     $logger->allows('log')->throws(new RuntimeException('logger down'));
-    $recorder = new OutboundRequestRecorder(resolve(Redactor::class), resolve(BodyReader::class), $logger, app());
+    $recorder = new OutboundRequestRecorder(resolve(Redactor::class), resolve(BodyReader::class), $logger);
 
     $emergencyLog = captureErrorLog(function () use ($recorder): void {
         $recorder->record('laravel-http', new Request('GET', 'https://api.example.test/ping'), new Response(200), 1.0);
