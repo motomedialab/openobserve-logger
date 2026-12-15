@@ -19,6 +19,7 @@ use Illuminate\Http\Request as HttpRequest;
 use Illuminate\Http\Client\ConnectionException;
 use Motomedialab\OpenObserveLogger\Http\Redactor;
 use Motomedialab\OpenObserveLogger\Http\BodyReader;
+use Motomedialab\OpenObserveLogger\OpenObserveLogger;
 use Motomedialab\OpenObserveLogger\Http\OutboundRequestRecorder;
 
 beforeEach(function (): void {
@@ -267,4 +268,192 @@ it('records without a user when auth is not bound', function (): void {
     $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/one'), new Response(200), 1.0);
 
     expect($this->testHandler->getRecords()[0]->context['user_id'])->toBeNull();
+});
+
+it('only records hosts matching only_hosts', function (): void {
+    config(['openobserve-logger.http.only_hosts' => ['*.algolia.net', 'api.example.test']]);
+
+    $this->recorder->record('laravel-http', new Request('GET', 'https://abc-DSN.Algolia.net/1/indexes'), new Response(200), 1.0);
+    $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/one'), new Response(200), 1.0);
+    $this->recorder->record('laravel-http', new Request('GET', 'https://other.example.test/one'), new Response(200), 1.0);
+
+    expect(array_map(fn ($record) => $record->context['request']['host'], $this->testHandler->getRecords()))
+        ->toBe(['abc-dsn.algolia.net', 'api.example.test']);
+});
+
+it('skips hosts matching ignore_hosts, even when they also match only_hosts', function (): void {
+    config([
+        'openobserve-logger.http.only_hosts' => ['*.example.test'],
+        'openobserve-logger.http.ignore_hosts' => ['NOISY.example.test'],
+    ]);
+
+    $this->recorder->record('laravel-http', new Request('GET', 'https://noisy.example.test/one'), new Response(200), 1.0);
+    $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/one'), new Response(200), 1.0);
+
+    expect($this->testHandler->getRecords())->toHaveCount(1)
+        ->and($this->testHandler->getRecords()[0]->context['request']['host'])->toBe('api.example.test');
+});
+
+it('skips urls matching ignore_urls on the host and path, ignoring the scheme and query', function (): void {
+    config(['openobserve-logger.http.ignore_urls' => ['api.example.test/health*']]);
+
+    $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/healthz?check=1'), new Response(200), 1.0);
+    $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/orders'), new Response(200), 1.0);
+
+    expect($this->testHandler->getRecords())->toHaveCount(1)
+        ->and($this->testHandler->getRecords()[0]->context['request']['path'])->toBe('/orders');
+});
+
+it('records body sizes but not bodies when record_bodies is off', function (): void {
+    config(['openobserve-logger.http.record_bodies' => false]);
+
+    $this->recorder->record(
+        'laravel-http',
+        new Request('POST', 'https://api.example.test/a', ['Content-Type' => 'application/json'], Utils::streamFor('{"password":"p"}')),
+        new Response(200, ['Content-Type' => 'application/json'], '{"id":1}'),
+        1.0,
+    );
+
+    $context = $this->testHandler->getRecords()[0]->context;
+
+    expect($context['request']['body'])->toBeNull()
+        ->and($context['request']['body_bytes'])->toBe(16)
+        ->and($context['response']['body'])->toBeNull()
+        ->and($context['response']['body_bytes'])->toBe(8);
+});
+
+it('does not read the body streams when record_bodies is off', function (): void {
+    config(['openobserve-logger.http.record_bodies' => false]);
+    $body = Utils::streamFor('{"a":1}');
+    $body->seek(3);
+
+    $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/a'), new Response(200, ['Content-Type' => 'application/json'], $body), 1.0);
+
+    expect($body->tell())->toBe(3)
+        ->and($this->testHandler->getRecords()[0]->context['response']['body_bytes'])->toBe(7);
+});
+
+it('skips calls rejected by recordHttpUsing and passes it the request, response and client', function (): void {
+    $seen = [];
+    OpenObserveLogger::recordHttpUsing(function ($request, $response, string $client) use (&$seen): bool {
+        $seen[] = [$request->getUri()->getPath(), $response?->getStatusCode(), $client];
+
+        return $response?->getStatusCode() !== 200;
+    });
+
+    $this->recorder->record('search', new Request('GET', 'https://api.example.test/ok'), new Response(200), 1.0);
+    $this->recorder->record('search', new Request('GET', 'https://api.example.test/down'), null, null, new RuntimeException('down'));
+
+    expect($seen)->toBe([['/ok', 200, 'search'], ['/down', null, 'search']])
+        ->and($this->testHandler->getRecords())->toHaveCount(1)
+        ->and($this->testHandler->getRecords()[0]->context['request']['path'])->toBe('/down');
+});
+
+it('runs recordHttpUsing after the config filters', function (): void {
+    config(['openobserve-logger.http.ignore_hosts' => ['api.example.test']]);
+    $called = false;
+    OpenObserveLogger::recordHttpUsing(function () use (&$called): bool {
+        $called = true;
+
+        return true;
+    });
+
+    $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/ok'), new Response(200), 1.0);
+
+    expect($called)->toBeFalse()
+        ->and($this->testHandler->getRecords())->toBeEmpty();
+});
+
+it('clears recordHttpUsing when given null', function (): void {
+    OpenObserveLogger::recordHttpUsing(fn (): bool => false);
+    OpenObserveLogger::recordHttpUsing(null);
+
+    $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/ok'), new Response(200), 1.0);
+
+    expect($this->testHandler->getRecords())->toHaveCount(1);
+});
+
+it('lets tapHttpRecordUsing change the redacted record', function (): void {
+    OpenObserveLogger::tapHttpRecordUsing(function (array $context, $request, $response): array {
+        $context['tenant'] = $request->getHeaderLine('X-Tenant');
+        $context['response_status_text'] = $response?->getReasonPhrase();
+        $context['request']['headers']['X-Tenant'] = ['[REDACTED]'];
+
+        return $context;
+    });
+
+    $this->recorder->record(
+        'laravel-http',
+        new Request('GET', 'https://api.example.test/ok', ['X-Tenant' => 'acme', 'Authorization' => 'Bearer t']),
+        new Response(200),
+        1.0,
+    );
+
+    $context = $this->testHandler->getRecords()[0]->context;
+
+    expect($context['tenant'])->toBe('acme')
+        ->and($context['response_status_text'])->toBe('OK')
+        ->and($context['request']['headers']['X-Tenant'])->toBe(['[REDACTED]'])
+        ->and($context['request']['headers']['Authorization'])->toBe(['[REDACTED]']);
+});
+
+it('clears tapHttpRecordUsing when given null', function (): void {
+    OpenObserveLogger::tapHttpRecordUsing(fn (array $context): array => [...$context, 'tapped' => true]);
+    OpenObserveLogger::tapHttpRecordUsing(null);
+
+    $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/ok'), new Response(200), 1.0);
+
+    expect($this->testHandler->getRecords()[0]->context)->not->toHaveKey('tapped');
+});
+
+it('skips the call and reports to the emergency log when a hook throws', function (string $hook): void {
+    OpenObserveLogger::{$hook}(fn () => throw new RuntimeException("$hook exploded"));
+
+    $emergencyLog = captureErrorLog(fn () => expect(fn () => $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/ok'), new Response(200), 1.0))
+        ->not->toThrow(Throwable::class));
+
+    expect($this->testHandler->getRecords())->toBeEmpty()
+        ->and($emergencyLog)->toContain("OpenObserve HTTP capture failed: $hook exploded");
+})->with(['recordHttpUsing', 'tapHttpRecordUsing']);
+
+it('names laravel-http calls from the clients map, first match winning', function (): void {
+    config(['openobserve-logger.http.clients' => ['*.algolia.net' => 'algolia', '*.net' => 'other', 'api.postcodes.io' => 'postcodes']]);
+
+    $this->recorder->record('laravel-http', new Request('GET', 'https://abc-dsn.algolia.net/1/indexes'), new Response(200), 1.0);
+    $this->recorder->record('laravel-http', new Request('GET', 'https://API.postcodes.io/postcodes'), new Response(200), 1.0);
+    $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/ok'), new Response(200), 1.0);
+    $this->recorder->record('search-sdk', new Request('GET', 'https://abc-dsn.algolia.net/1/indexes'), new Response(200), 1.0);
+
+    expect(array_map(fn ($record) => $record->context['client'], $this->testHandler->getRecords()))
+        ->toBe(['algolia', 'postcodes', 'laravel-http', 'search-sdk']);
+});
+
+it('passes the mapped client name to recordHttpUsing', function (): void {
+    config(['openobserve-logger.http.clients' => ['api.example.test' => 'example']]);
+    $clients = [];
+    OpenObserveLogger::recordHttpUsing(function ($request, $response, string $client) use (&$clients): bool {
+        $clients[] = $client;
+
+        return true;
+    });
+
+    $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/ok'), new Response(200), 1.0);
+
+    expect($clients)->toBe(['example']);
+});
+
+it('reports each distinct capture failure to the emergency log once', function (): void {
+    $logger = Double::for(LoggerInterface::class);
+    $logger->allows('log')->throws(new RuntimeException('logger down'));
+    $recorder = new OutboundRequestRecorder(resolve(Redactor::class), resolve(BodyReader::class), $logger, app());
+
+    $emergencyLog = captureErrorLog(function () use ($recorder): void {
+        $recorder->record('laravel-http', new Request('GET', 'https://api.example.test/ping'), new Response(200), 1.0);
+        $recorder->record('laravel-http', new Request('GET', 'https://api.example.test/ping'), new Response(200), 1.0);
+        OpenObserveLogger::recordHttpUsing(fn () => throw new RuntimeException('filter broke'));
+        $recorder->record('laravel-http', new Request('GET', 'https://api.example.test/ping'), new Response(200), 1.0);
+    });
+
+    expect(substr_count($emergencyLog, 'OpenObserve HTTP capture failed: logger down'))->toBe(1)
+        ->and(substr_count($emergencyLog, 'OpenObserve HTTP capture failed: filter broke'))->toBe(1);
 });

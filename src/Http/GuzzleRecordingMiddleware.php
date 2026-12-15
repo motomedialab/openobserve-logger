@@ -28,7 +28,9 @@ final readonly class GuzzleRecordingMiddleware
 
             try {
                 $recorder = $this->recorder ?? resolve(OutboundRequestRecorder::class);
-            } catch (Throwable) {
+            } catch (Throwable $throwable) {
+                CaptureFailureReporter::report($throwable);
+
                 return $handler($request, $options);
             }
 

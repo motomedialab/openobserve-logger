@@ -24,6 +24,7 @@ use Illuminate\Contracts\Cache\Factory;
 use Monolog\Processor\ProcessIdProcessor;
 use GuzzleHttp\Exception\ConnectException;
 use Illuminate\Queue\Events\JobExceptionOccurred;
+use Motomedialab\OpenObserveLogger\OpenObserveLogger;
 use Motomedialab\OpenObserveLogger\Logging\BufferRegistry;
 use Motomedialab\OpenObserveLogger\Logging\EmergencyReporter;
 use Motomedialab\OpenObserveLogger\Logging\OpenObserveHandler;
@@ -39,20 +40,6 @@ function bindOpenObserveClient(array $responses, array &$history): void
     $stack->push(Middleware::history($history));
 
     app()->instance('openobserve-logger.client', new Client(['handler' => $stack, 'http_errors' => false]));
-}
-
-function captureErrorLog(Closure $callback): string
-{
-    $emergencyLog = tempnam(sys_get_temp_dir(), 'o2');
-    config(['logging.channels.emergency.path' => $emergencyLog]);
-
-    try {
-        $callback();
-
-        return (string) file_get_contents($emergencyLog);
-    } finally {
-        unlink($emergencyLog);
-    }
 }
 
 function ingestedBody(array $history, int $index = 0): string
@@ -951,4 +938,12 @@ it('writes to the new emergency path when it changes', function (): void {
         unlink($first);
         unlink($second);
     }
+});
+
+it('flushes every buffer through the public flush method', function (): void {
+    $buffer = Double::for(BufferHandler::class);
+    $buffer->expects('flush');
+    app(BufferRegistry::class)->track($buffer);
+
+    OpenObserveLogger::flush();
 });

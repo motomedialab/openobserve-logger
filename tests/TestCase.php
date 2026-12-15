@@ -5,11 +5,28 @@ declare(strict_types=1);
 namespace Motomedialab\OpenObserveLogger\Tests;
 
 use Override;
+use Motomedialab\OpenObserveLogger\OpenObserveLogger;
 use Orchestra\Testbench\TestCase as OrchestraTestCase;
 use Motomedialab\OpenObserveLogger\OpenObserveLoggerServiceProvider;
 
 abstract class TestCase extends OrchestraTestCase
 {
+    #[Override]
+    protected function setUp(): void
+    {
+        OpenObserveLogger::flushState();
+
+        parent::setUp();
+    }
+
+    #[Override]
+    protected function tearDown(): void
+    {
+        OpenObserveLogger::flushState();
+
+        parent::tearDown();
+    }
+
     /**
      * @param  \Illuminate\Foundation\Application  $app
      */

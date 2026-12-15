@@ -15,11 +15,13 @@ use Illuminate\Support\Facades\Context;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Http\Client\Events\RequestSending;
 use Motomedialab\OpenObserveLogger\Http\Redactor;
 use Illuminate\Http\Client\Events\ConnectionFailed;
 use Illuminate\Http\Client\Events\ResponseReceived;
 use Motomedialab\OpenObserveLogger\Http\BodyReader;
 use Motomedialab\OpenObserveLogger\Logging\BufferRegistry;
+use Motomedialab\OpenObserveLogger\Http\PendingRequestTimer;
 use Motomedialab\OpenObserveLogger\Logging\EmergencyReporter;
 use Motomedialab\OpenObserveLogger\Http\OutboundRequestRecorder;
 use Motomedialab\OpenObserveLogger\Logging\CreateOpenObserveLogger;
@@ -41,6 +43,7 @@ final class OpenObserveLoggerServiceProvider extends ServiceProvider
 
         $this->app->singleton(EmergencyReporter::class);
         $this->app->singleton(BufferRegistry::class);
+        $this->app->singleton(PendingRequestTimer::class);
 
         $this->app->bind(CreateOpenObserveLogger::class, fn (Application $app): CreateOpenObserveLogger => new CreateOpenObserveLogger(
             $app->make(BufferRegistry::class),
@@ -88,7 +91,9 @@ final class OpenObserveLoggerServiceProvider extends ServiceProvider
 
     private function captureHttpClient(): void
     {
-        Event::listen([ResponseReceived::class, ConnectionFailed::class], RecordLaravelHttpCall::class);
+        if (config('openobserve-logger.http.capture_laravel_client', true)) {
+            Event::listen([RequestSending::class, ResponseReceived::class, ConnectionFailed::class], RecordLaravelHttpCall::class);
+        }
 
         Queue::before(function (JobProcessing $event): void {
             Context::addHidden('openobserve_job', $event->job->resolveName());

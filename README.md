@@ -127,6 +127,8 @@ You only need to publish it to change the advanced settings or the redaction lis
 | `OPENOBSERVE_HTTP_CAPTURE_CHANNEL` | `openobserve` | The log channel recorded calls are written to. |
 | `OPENOBSERVE_HTTP_MAX_BODY_BYTES` | `65536` | The most of each body that is stored (64 KB). |
 | `OPENOBSERVE_HTTP_MAX_PAYLOAD_BYTES` | `1048576` | Bodies bigger than this (1 MB) are not read at all. |
+| `OPENOBSERVE_HTTP_CAPTURE_LARAVEL` | `true` | Records calls made with Laravel's `Http` client. Set to `false` to record only Guzzle and Stripe calls. |
+| `OPENOBSERVE_HTTP_RECORD_BODIES` | `true` | Stores request and response bodies. Set to `false` to store only their size. |
 
 ### Settings in the published config file
 
@@ -141,6 +143,10 @@ These settings have no environment variable:
 | `fields` | `[]` | Extra fields added to every record. See [Adding fields to every record](#adding-fields-to-every-record). |
 | `http.redact` | `[]` | Extra headers, query keys and body keys to redact, on top of the defaults. See [Redaction](#redaction). |
 | `http.redact_except` | `[]` | Default entries you want to stop redacting. See [Redaction](#redaction). |
+| `http.only_hosts` | `[]` | Only record calls to these hosts. Empty records every host. See [Choosing which calls are recorded](#choosing-which-calls-are-recorded). |
+| `http.ignore_hosts` | `[]` | Never record calls to these hosts. |
+| `http.ignore_urls` | `[]` | Never record calls to these URLs, written as `host/path`. |
+| `http.clients` | `[]` | Client names for Laravel `Http` calls, by host. See [Naming clients](#naming-clients). |
 
 For example, to reach OpenObserve behind Cloudflare Access, through a proxy:
 
@@ -491,10 +497,12 @@ Their records are sent when the buffer fills up or when the process stops.
 To send them sooner, flush the buffers yourself:
 
 ```php
-use Motomedialab\OpenObserveLogger\Logging\BufferRegistry;
+use Motomedialab\OpenObserveLogger\OpenObserveLogger;
 
-app(BufferRegistry::class)->flush();
+OpenObserveLogger::flush();
 ```
+
+This sends everything held by every OpenObserve channel.
 
 ---
 
@@ -609,7 +617,14 @@ Every call made with the `Http` facade is recorded automatically.
 
 There is nothing else to set up.
 
-These calls are recorded with the client name `laravel-http`.
+These calls are recorded with the client name `laravel-http`, unless you name them.
+See [Naming clients](#naming-clients).
+
+To stop recording `Http` calls but keep recording Guzzle and Stripe calls, set:
+
+```dotenv
+OPENOBSERVE_HTTP_CAPTURE_LARAVEL=false
+```
 
 ### Calls made by SDKs that use Guzzle
 
@@ -643,14 +658,14 @@ If there was no response, it ends with `failed` instead of a status code.
 
 | Field | What it holds |
 |---|---|
-| `client` | `laravel-http`, or the name you gave the Guzzle middleware. |
+| `client` | The client name. See [Naming clients](#naming-clients). |
 | `outcome` | `success`, `http_error` (status 400 or above) or `connection_failed`. |
 | `trace_id` | An ID shared by every call in the same request, job or command. |
 | `origin` | Where the call came from: `type` (`http`, `job` or `console`) and `name` (route name, job class or command). |
 | `user_id` | The logged-in user's ID, if they have already been loaded. |
-| `duration_ms` | How long the call took, in milliseconds. |
+| `duration_ms` | How long the call took, in milliseconds, rounded to 2 decimal places. `null` if it is not known. |
 | `request` | `method`, `url`, `host`, `path`, `headers`, `body` and `body_bytes`. |
-| `response` | `status`, `headers`, `body` and `body_bytes`. Empty if there was no response. |
+| `response` | `status`, `headers`, `body` and `body_bytes`. `null` if there was no response. |
 | `error` | The error message for failed calls, with any URLs in it redacted. |
 
 The record also has the fields every record has, such as `app`, `environment`, `hostname` and `channel`.
@@ -661,6 +676,162 @@ The log level is:
 - `info` for a successful call;
 - `warning` for a 4xx response;
 - `error` for a 5xx response or a failed connection.
+
+For Laravel `Http` calls that get a response, `duration_ms` is the transfer time Guzzle reports.
+When there are no transfer stats, such as with `Http::fake()`, it is `null`.
+For failed connections it is measured from when the request was sent.
+
+### Choosing which calls are recorded
+
+By default every outbound call is recorded.
+
+Narrow this down in the published config file:
+
+```php
+// config/openobserve-logger.php
+
+'http' => [
+    'only_hosts' => ['api.stripe.com', '*.algolia.net'],
+    'ignore_hosts' => ['*.ingest.sentry.io'],
+    'ignore_urls' => ['api.example.com/health*'],
+],
+```
+
+| Key | What it does |
+|---|---|
+| `only_hosts` | Only calls to these hosts are recorded. Leave it empty to record every host. |
+| `ignore_hosts` | Calls to these hosts are never recorded. |
+| `ignore_urls` | Calls to these URLs are never recorded. |
+
+Things to know:
+
+- `*` matches anything, so `*.algolia.net` matches `abc-dsn.algolia.net`.
+- Matching ignores upper and lower case.
+- `ignore_hosts` wins over `only_hosts`.
+- `ignore_urls` is matched against the host and path, such as `api.example.com/health`. The scheme and query string are left out.
+
+#### Leaving out bodies
+
+To store only the size of each body, not its content, set:
+
+```dotenv
+OPENOBSERVE_HTTP_RECORD_BODIES=false
+```
+
+`body` is then `null` and the body is never read.
+`body_bytes` still holds the size, when it is known.
+
+#### Deciding in code
+
+For anything the config cannot express, register a filter.
+
+A service provider's `boot()` method is a good place:
+
+```php
+use Psr\Http\Message\RequestInterface;
+use Psr\Http\Message\ResponseInterface;
+use Motomedialab\OpenObserveLogger\OpenObserveLogger;
+
+OpenObserveLogger::recordHttpUsing(function (RequestInterface $request, ?ResponseInterface $response, string $client): bool {
+    // Skip successful Algolia calls.
+    return $client !== 'algolia' || $response?->getStatusCode() !== 200;
+});
+```
+
+Return `false` to skip the call.
+
+`$response` is `null` when the connection failed.
+`$client` is the final client name, after [Naming clients](#naming-clients) is applied.
+
+The filter runs after the config filters, so it never sees calls they have already skipped.
+
+Pass `null` to remove the filter.
+
+### Naming clients
+
+Every record has a `client` field, so you can filter by API in OpenObserve.
+
+| Calls made with | Client name |
+|---|---|
+| Laravel's `Http` client | `laravel-http`, unless you name it as shown below. |
+| A Guzzle client using our middleware | The name you pass to `guzzleHandlerStack()` or `guzzleMiddleware()`. |
+| Stripe | `stripe`, or the name you pass to `captureStripe()`. See [Optional Stripe support](#optional-stripe-support). |
+
+#### Naming Laravel `Http` calls
+
+The preferred way is to name each request with `withAttributes()`:
+
+```php
+Http::withAttributes(['openobserve_client' => 'postcodes'])
+    ->get('https://api.postcodes.io/postcodes/SW1A1AA');
+```
+
+> **Note**
+> `withAttributes()` needs Laravel 12.42 or newer.
+> On older versions, use the `http.clients` map below.
+
+You can also name calls by host in the published config file:
+
+```php
+// config/openobserve-logger.php
+
+'http' => [
+    'clients' => [
+        '*.algolia.net' => 'algolia',
+        'api.postcodes.io' => 'postcodes',
+    ],
+],
+```
+
+Things to know:
+
+- The map only renames calls that would otherwise be called `laravel-http`.
+- A name set with `withAttributes()` wins over the map.
+- The first matching pattern wins.
+- `*` and upper and lower case work the same way as in [Choosing which calls are recorded](#choosing-which-calls-are-recorded).
+
+### Adding fields or extra redaction
+
+To change a record before it is logged, register a tap:
+
+```php
+use Psr\Http\Message\RequestInterface;
+use Psr\Http\Message\ResponseInterface;
+use Motomedialab\OpenObserveLogger\OpenObserveLogger;
+
+OpenObserveLogger::tapHttpRecordUsing(function (array $record, RequestInterface $request, ?ResponseInterface $response): array {
+    $record['tenant'] = $request->getHeaderLine('X-Tenant');
+
+    unset($record['request']['headers']['X-Internal-Id']);
+
+    return $record;
+});
+```
+
+The tap receives the record **after** redaction, so it can add to the redaction but never undo it.
+
+It must return the array to log.
+
+Pass `null` to remove the tap.
+
+> **Warning**
+> Anything you copy from `$request` or `$response` into the record is stored as it is.
+> It is not redacted.
+
+### When recording a call fails
+
+Recording never breaks your app's HTTP call.
+
+If recording a call throws, for example because of a broken config value or a filter or tap that throws:
+
+1. That call is not recorded.
+2. Your app's call carries on as normal.
+3. The error is written to Laravel's emergency log, starting with `OpenObserve HTTP capture failed:`.
+
+Each distinct error is written once per PHP process, so a broken setting cannot flood the log.
+After 100 distinct errors in one process, no more are written.
+
+See [Where the emergency log is](#where-the-emergency-log-is).
 
 ### Following a call across a queued job
 
@@ -775,6 +946,7 @@ Things to know:
 | Binary content, such as an image or PDF | `[binary image/png]`, with the real content type. |
 | A stream that cannot be rewound | `[stream not captured]`, so your code can still read it. |
 | An XML body too complex to redact safely | `[body not redacted: too complex]`. |
+| `OPENOBSERVE_HTTP_RECORD_BODIES=false` | `null`. The body is not read. |
 
 `body_bytes` always holds the real size, when it is known.
 
@@ -825,6 +997,9 @@ OpenObserveLogger::captureStripe();
 - It does nothing if HTTP capture is turned off, or if the Stripe SDK is not installed.
 - Calling it more than once is safe.
 - Stripe calls are recorded with the client name `stripe`.
+  To use another name, pass it in: `OpenObserveLogger::captureStripe('stripe-connect')`.
+  Calling it again with a new name renames the client.
+- Stripe v2 API bodies are recorded as JSON, the way Stripe sends them, so their keys are redacted like any JSON body.
 - Your Stripe secret key, sent in the `Authorization` header, is redacted like any other credential.
 - It works with `stripe/stripe-php` versions 16 to 19.
 

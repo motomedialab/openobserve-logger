@@ -4,15 +4,19 @@ declare(strict_types=1);
 
 namespace Motomedialab\OpenObserveLogger\Http;
 
+use Closure;
 use Throwable;
 use Psr\Log\LogLevel;
 use Illuminate\Support\Str;
 use Psr\Log\LoggerInterface;
+use UnexpectedValueException;
+use Psr\Http\Message\StreamInterface;
 use Illuminate\Contracts\Auth\Factory;
 use Psr\Http\Message\RequestInterface;
 use Illuminate\Support\Facades\Context;
 use Psr\Http\Message\ResponseInterface;
 use Illuminate\Contracts\Foundation\Application;
+use Motomedialab\OpenObserveLogger\OpenObserveLogger;
 
 final readonly class OutboundRequestRecorder
 {
@@ -32,10 +36,16 @@ final readonly class OutboundRequestRecorder
         }
 
         try {
+            $client = $this->clientName($client, $request);
+
+            if (! $this->shouldRecord($client, $request, $response)) {
+                return;
+            }
+
             $uri = $request->getUri();
             $message = sprintf('%s %s%s %s', $request->getMethod(), $uri->getHost(), $uri->getPath(), $response?->getStatusCode() ?? 'failed');
 
-            $this->logger->log($this->level($response), $message, [
+            $this->logger->log($this->level($response), $message, $this->tap([
                 'client' => $client,
                 'outcome' => $this->outcome($response)->value,
                 'trace_id' => $this->traceId(),
@@ -45,10 +55,70 @@ final readonly class OutboundRequestRecorder
                 'request' => $this->requestContext($request),
                 'response' => $response instanceof ResponseInterface ? $this->responseContext($response) : null,
                 'error' => $exception instanceof Throwable ? $this->redactor->message($exception->getMessage()) : null,
-            ]);
-        } catch (Throwable) {
-            return;
+            ], $request, $response));
+        } catch (Throwable $throwable) {
+            CaptureFailureReporter::report($throwable);
         }
+    }
+
+    private function clientName(string $client, RequestInterface $request): string
+    {
+        if ($client !== 'laravel-http') {
+            return $client;
+        }
+
+        $host = $request->getUri()->getHost();
+
+        foreach ((array) config('openobserve-logger.http.clients', []) as $pattern => $name) {
+            if (Str::is((string) $pattern, $host, true)) {
+                return (string) $name;
+            }
+        }
+
+        return $client;
+    }
+
+    private function shouldRecord(string $client, RequestInterface $request, ?ResponseInterface $response): bool
+    {
+        $host = $request->getUri()->getHost();
+        $onlyHosts = (array) config('openobserve-logger.http.only_hosts', []);
+
+        if ($onlyHosts !== [] && ! Str::is($onlyHosts, $host, true)) {
+            return false;
+        }
+
+        if (Str::is((array) config('openobserve-logger.http.ignore_hosts', []), $host, true)) {
+            return false;
+        }
+
+        if (Str::is((array) config('openobserve-logger.http.ignore_urls', []), $host . $request->getUri()->getPath(), true)) {
+            return false;
+        }
+
+        $filter = OpenObserveLogger::httpRecordFilter();
+
+        return ! $filter instanceof Closure || $filter($request, $response, $client) !== false;
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     * @return array<string, mixed>
+     */
+    private function tap(array $context, RequestInterface $request, ?ResponseInterface $response): array
+    {
+        $tap = OpenObserveLogger::httpRecordTap();
+
+        if (! $tap instanceof Closure) {
+            return $context;
+        }
+
+        $tapped = $tap($context, $request, $response);
+
+        if (! is_array($tapped)) {
+            throw new UnexpectedValueException('tapHttpRecordUsing must return an array, got ' . get_debug_type($tapped));
+        }
+
+        return $tapped;
     }
 
     private function userId(): int|string|null
@@ -61,7 +131,9 @@ final readonly class OutboundRequestRecorder
             $auth = $this->app->make(Factory::class)->guard();
 
             return $auth->hasUser() ? $auth->id() : null;
-        } catch (Throwable) {
+        } catch (Throwable $throwable) {
+            CaptureFailureReporter::report($throwable);
+
             return null;
         }
     }
@@ -123,7 +195,7 @@ final readonly class OutboundRequestRecorder
      */
     private function requestContext(RequestInterface $request): array
     {
-        $body = $this->bodyReader->read($request->getBody(), $request->getHeaderLine('Content-Type'));
+        $body = $this->body($request->getBody(), $request->getHeaderLine('Content-Type'));
 
         return [
             'method' => $request->getMethod(),
@@ -141,7 +213,7 @@ final readonly class OutboundRequestRecorder
      */
     private function responseContext(ResponseInterface $response): array
     {
-        $body = $this->bodyReader->read($response->getBody(), $response->getHeaderLine('Content-Type'));
+        $body = $this->body($response->getBody(), $response->getHeaderLine('Content-Type'));
 
         return [
             'status' => $response->getStatusCode(),
@@ -149,5 +221,17 @@ final readonly class OutboundRequestRecorder
             'body' => $body['body'],
             'body_bytes' => $body['bytes'],
         ];
+    }
+
+    /**
+     * @return array{body: ?string, bytes: ?int}
+     */
+    private function body(StreamInterface $body, string $contentType): array
+    {
+        if (! config('openobserve-logger.http.record_bodies', true)) {
+            return ['body' => null, 'bytes' => $body->getSize()];
+        }
+
+        return $this->bodyReader->read($body, $contentType);
     }
 }

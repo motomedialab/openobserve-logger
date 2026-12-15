@@ -25,6 +25,12 @@ return [
         'channel' => env('OPENOBSERVE_HTTP_CAPTURE_CHANNEL', 'openobserve'),
         'max_body_bytes' => (int) env('OPENOBSERVE_HTTP_MAX_BODY_BYTES', 65536),
         'max_payload_bytes' => (int) env('OPENOBSERVE_HTTP_MAX_PAYLOAD_BYTES', 1048576),
+        'capture_laravel_client' => (bool) env('OPENOBSERVE_HTTP_CAPTURE_LARAVEL', true),
+        'record_bodies' => (bool) env('OPENOBSERVE_HTTP_RECORD_BODIES', true),
+        'only_hosts' => [],
+        'ignore_hosts' => [],
+        'ignore_urls' => [],
+        'clients' => [],
         'redact' => [
             'headers' => [],
             'query' => [],

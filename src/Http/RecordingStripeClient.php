@@ -14,9 +14,14 @@ use Stripe\Exception\ApiConnectionException;
 
 final readonly class RecordingStripeClient implements ClientInterface
 {
-    public function __construct(private ClientInterface $inner, private OutboundRequestRecorder $recorder)
+    public function __construct(private ClientInterface $inner, private OutboundRequestRecorder $recorder, private string $client = 'stripe')
     {
         //
+    }
+
+    public function named(string $client): RecordingStripeClient
+    {
+        return $client === $this->client ? $this : new RecordingStripeClient($this->inner, $this->recorder, $client);
     }
 
     /**
@@ -60,9 +65,9 @@ final readonly class RecordingStripeClient implements ClientInterface
             $request = $this->psrRequest((string) $method, (string) $absUrl, (array) $headers, (array) $params, (bool) $hasFile, (string) $apiMode);
             $response = $result === null ? null : new Response((int) $result[1], $this->plainHeaders($result[2]), (string) $result[0]);
 
-            $this->recorder->record('stripe', $request, $response, $durationMs, $exception);
-        } catch (Throwable) {
-            return;
+            $this->recorder->record($this->client, $request, $response, $durationMs, $exception);
+        } catch (Throwable $throwable) {
+            CaptureFailureReporter::report($throwable);
         }
     }
 
@@ -73,8 +78,13 @@ final readonly class RecordingStripeClient implements ClientInterface
     private function psrRequest(string $method, string $absUrl, array $headers, array $params, bool $hasFile, string $apiMode): RequestInterface
     {
         $method = strtoupper($method);
-        $encoded = $hasFile ? '[multipart upload]' : Util::encodeParameters(Util::objectsToIds($params), $apiMode);
         $isQuery = in_array($method, ['GET', 'DELETE'], true);
+
+        if (! $isQuery && ! $hasFile && $apiMode === 'v2') {
+            return new Request($method, $absUrl, ['Content-Type' => 'application/json'] + $this->splitHeaders($headers, except: 'content-type'), $this->jsonBody($params));
+        }
+
+        $encoded = $hasFile ? '[multipart upload]' : Util::encodeParameters(Util::objectsToIds($params), $apiMode);
 
         if ($isQuery && $encoded !== '' && ! $hasFile) {
             return new Request($method, $absUrl . (str_contains($absUrl, '?') ? '&' : '?') . $encoded, $this->splitHeaders($headers));
@@ -84,15 +94,38 @@ final readonly class RecordingStripeClient implements ClientInterface
     }
 
     /**
+     * Mirrors Stripe's CurlClient, which JSON-encodes v2 bodies and sends no body at all when there are no params.
+     *
+     * @param  array<string, mixed>  $params
+     */
+    private function jsonBody(array $params): ?string
+    {
+        $params = Util::objectsToIds($params);
+
+        if ($params === []) {
+            return null;
+        }
+
+        $encoded = json_encode($params);
+
+        return $encoded === false ? null : $encoded;
+    }
+
+    /**
      * @param  list<string>  $headers
      * @return array<string, string>
      */
-    private function splitHeaders(array $headers): array
+    private function splitHeaders(array $headers, ?string $except = null): array
     {
         $split = [];
 
         foreach ($headers as $header) {
             [$name, $value] = array_pad(explode(':', $header, 2), 2, '');
+
+            if ($except !== null && strtolower(trim($name)) === $except) {
+                continue;
+            }
+
             $split[trim($name)] = trim($value);
         }
 

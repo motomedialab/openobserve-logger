@@ -130,3 +130,25 @@ it('resolves the recorder lazily when capture is enabled', function (): void {
     expect($this->testHandler->getRecords())->toHaveCount(1)
         ->and($this->testHandler->getRecords()[0]->context['client'])->toBe('example-sdk');
 });
+
+it('reports a recorder that cannot be built and still sends the request', function (): void {
+    app()->bind(OutboundRequestRecorder::class, fn () => throw new RuntimeException('recorder broke'));
+    $this->mock->append(new Response(200, [], 'plain'));
+    $stack = HandlerStack::create($this->mock);
+    $stack->push(OpenObserveLogger::guzzleMiddleware('example-sdk'));
+
+    $emergencyLog = captureErrorLog(function () use ($stack): void {
+        expect((string) (new Client(['handler' => $stack]))->get('https://api.example.test/things')->getBody())->toBe('plain');
+    });
+
+    expect($emergencyLog)->toContain('OpenObserve HTTP capture failed: recorder broke');
+});
+
+it('records guzzle calls when laravel client capture is off', function (): void {
+    config(['openobserve-logger.http.capture_laravel_client' => false]);
+    $this->mock->append(new Response(200));
+
+    ($this->client)()->get('https://api.example.test/things');
+
+    expect($this->testHandler->getRecords())->toHaveCount(1);
+});

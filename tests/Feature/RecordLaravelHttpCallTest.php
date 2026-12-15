@@ -8,20 +8,31 @@ use GuzzleHttp\Middleware;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
+use GuzzleHttp\TransferStats;
+use GuzzleHttp\Promise\Create;
 use Monolog\Handler\TestHandler;
 use GuzzleHttp\Handler\MockHandler;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Context;
+use GuzzleHttp\Exception\ConnectException;
+use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Events\RequestSending;
 use Motomedialab\OpenObserveLogger\Http\Redactor;
+use Illuminate\Http\Client\Events\ConnectionFailed;
 use Illuminate\Http\Client\Events\ResponseReceived;
 use Motomedialab\OpenObserveLogger\Http\BodyReader;
+use Illuminate\Http\Client\Request as ClientRequest;
+use Motomedialab\OpenObserveLogger\OpenObserveLogger;
+use Illuminate\Http\Client\Response as ClientResponse;
 use Motomedialab\OpenObserveLogger\Logging\BufferRegistry;
+use Motomedialab\OpenObserveLogger\Http\PendingRequestTimer;
 use Motomedialab\OpenObserveLogger\Http\OutboundRequestRecorder;
 use Motomedialab\OpenObserveLogger\OpenObserveLoggerServiceProvider;
 use Motomedialab\OpenObserveLogger\Tests\Fixtures\CallsExampleApiJob;
+use Motomedialab\OpenObserveLogger\Http\Listeners\RecordLaravelHttpCall;
 use Motomedialab\OpenObserveLogger\Tests\Fixtures\CallsExampleApiThenThrowsJob;
 
 function bindRecorderWithHandler(TestHandler $testHandler): void
@@ -206,4 +217,112 @@ it('does not register the listener when disabled at boot', function (): void {
     (new OpenObserveLoggerServiceProvider($this->app))->boot();
 
     expect(Event::hasListeners(ResponseReceived::class))->toBeFalse();
+});
+
+it('records how long a failed connection took', function (): void {
+    bindRecorderWithHandler($this->testHandler);
+    Http::fake(['api.example.test/*' => Http::failedConnection('timed out')]);
+
+    expect(fn () => Http::get('https://api.example.test/slow'))->toThrow(ConnectionException::class);
+
+    expect($this->testHandler->getRecords()[0]->context['duration_ms'])->toBeFloat()->toBeGreaterThanOrEqual(0.0);
+});
+
+it('times a failed connection whose exception carries a different request object', function (): void {
+    bindRecorderWithHandler($this->testHandler);
+    Http::fake(fn (ClientRequest $request) => Create::rejectionFor(new ConnectException('refused', new Request($request->method(), $request->url()))));
+
+    expect(fn () => Http::post('https://api.example.test/orders'))->toThrow(ConnectionException::class);
+
+    expect($this->testHandler->getRecords()[0]->context['duration_ms'])->toBeFloat();
+});
+
+it('rounds the transfer time of a response to two decimal places', function (): void {
+    bindRecorderWithHandler($this->testHandler);
+    $psrRequest = new Request('GET', 'https://api.example.test/ping');
+    $response = new ClientResponse(new Response(200));
+    $response->transferStats = new TransferStats($psrRequest, new Response(200), 0.1234567, null, ['total_time' => 0.1234567]);
+
+    resolve(RecordLaravelHttpCall::class)->handle(new ResponseReceived(new ClientRequest($psrRequest), $response));
+
+    expect($this->testHandler->getRecords()[0]->context['duration_ms'])->toBe(123.46);
+});
+
+it('forgets request start times once the call is recorded', function (): void {
+    bindRecorderWithHandler($this->testHandler);
+    $timer = resolve(PendingRequestTimer::class);
+    Http::fake(['api.example.test/*' => Http::response('ok')]);
+
+    Http::get('https://api.example.test/ping');
+
+    expect($timer->elapsedMs(new Request('GET', 'https://api.example.test/ping')))->toBeNull();
+});
+
+it('keeps at most 100 request start times that are matched by method and url', function (): void {
+    $timer = new PendingRequestTimer();
+
+    foreach (range(1, 101) as $number) {
+        $timer->start(new Request('GET', "https://api.example.test/$number"));
+    }
+
+    expect($timer->elapsedMs(new Request('GET', 'https://api.example.test/1')))->toBeNull()
+        ->and($timer->elapsedMs(new Request('GET', 'https://api.example.test/2')))->toBeFloat()
+        ->and($timer->elapsedMs(new Request('GET', 'https://api.example.test/2')))->toBeNull();
+});
+
+it('names the client from the openobserve_client request attribute', function (): void {
+    bindRecorderWithHandler($this->testHandler);
+    config(['openobserve-logger.http.clients' => ['api.example.test' => 'from-config']]);
+    Http::fake([
+        'api.example.test/ping' => Http::response('ok'),
+        'api.example.test/slow' => Http::failedConnection('timed out'),
+    ]);
+
+    Http::withAttributes(['openobserve_client' => 'postcodes'])->get('https://api.example.test/ping');
+    rescue(fn () => Http::withAttributes(['openobserve_client' => 'postcodes'])->get('https://api.example.test/slow'), report: false);
+    Http::get('https://api.example.test/ping');
+
+    expect(array_map(fn ($record) => $record->context['client'], $this->testHandler->getRecords()))
+        ->toBe(['postcodes', 'postcodes', 'from-config']);
+})->skip(! method_exists(PendingRequest::class, 'withAttributes'), 'Request attributes need Laravel 12.42 or newer.');
+
+it('does not break the http call when a hook throws', function (): void {
+    bindRecorderWithHandler($this->testHandler);
+    OpenObserveLogger::recordHttpUsing(fn () => throw new RuntimeException('filter broke'));
+    Http::fake(['api.example.test/*' => Http::response('ok')]);
+
+    $emergencyLog = captureErrorLog(function (): void {
+        expect(Http::get('https://api.example.test/ping')->body())->toBe('ok');
+    });
+
+    expect($this->testHandler->getRecords())->toBeEmpty()
+        ->and($emergencyLog)->toContain('OpenObserve HTTP capture failed: filter broke');
+});
+
+it('does not listen to the http client when capture_laravel_client is off', function (): void {
+    Event::forget(ResponseReceived::class);
+    Event::forget(ConnectionFailed::class);
+    Event::forget(RequestSending::class);
+    config(['openobserve-logger.http.capture_laravel_client' => false]);
+
+    (new OpenObserveLoggerServiceProvider($this->app))->boot();
+
+    expect(Event::hasListeners(ResponseReceived::class))->toBeFalse()
+        ->and(Event::hasListeners(ConnectionFailed::class))->toBeFalse()
+        ->and(Event::hasListeners(RequestSending::class))->toBeFalse();
+});
+
+it('fills in the new http settings when the published config leaves them out', function (): void {
+    config(['openobserve-logger' => ['http' => ['enabled' => true]]]);
+
+    (new OpenObserveLoggerServiceProvider($this->app))->register();
+
+    expect(config('openobserve-logger.http'))->toMatchArray([
+        'only_hosts' => [],
+        'ignore_hosts' => [],
+        'ignore_urls' => [],
+        'clients' => [],
+        'capture_laravel_client' => true,
+        'record_bodies' => true,
+    ]);
 });

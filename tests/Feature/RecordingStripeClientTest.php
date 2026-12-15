@@ -135,3 +135,55 @@ it('wraps the currently configured stripe client', function (): void {
 
     expect(configuredStripeClient())->toBeInstanceOf(RecordingStripeClient::class);
 });
+
+it('records stripe v2 request bodies as json, like the sdk sends them', function (): void {
+    $inner = Double::for(ClientInterface::class);
+    $inner->allows('request')->returns(['{}', 200, new CaseInsensitiveArray()]);
+
+    (new RecordingStripeClient($inner, $this->recorder))->request(
+        'post',
+        'https://api.stripe.test/v2/core/events',
+        ['Authorization: Bearer sk_live_secret'],
+        ['name' => 'evt', 'nested' => ['client_secret' => 'cs_1', 'list' => [1, 2]]],
+        false,
+        'v2',
+    );
+
+    $request = $this->testHandler->getRecords()[0]->context['request'];
+
+    expect($request['headers']['Content-Type'])->toBe(['application/json'])
+        ->and(json_decode($request['body'], true))->toBe(['name' => 'evt', 'nested' => ['client_secret' => '[REDACTED]', 'list' => [1, 2]]]);
+});
+
+it('records an empty body for stripe v2 requests without params', function (): void {
+    $inner = Double::for(ClientInterface::class);
+    $inner->allows('request')->returns(['{}', 200, new CaseInsensitiveArray()]);
+
+    (new RecordingStripeClient($inner, $this->recorder))->request('post', 'https://api.stripe.test/v2/core/events', ['Content-Type: application/json'], [], false, 'v2');
+
+    $request = $this->testHandler->getRecords()[0]->context['request'];
+
+    expect($request['body'])->toBeNull()
+        ->and($request['body_bytes'])->toBe(0);
+});
+
+it('records stripe calls under a custom client name', function (): void {
+    $inner = Double::for(ClientInterface::class);
+    $inner->allows('request')->returns(['{}', 200, new CaseInsensitiveArray()]);
+    ApiRequestor::setHttpClient($inner);
+    app()->instance(OutboundRequestRecorder::class, $this->recorder);
+
+    OpenObserveLogger::captureStripe('stripe-connect');
+    configuredStripeClient()->request('get', 'https://api.stripe.test/v1/charges', [], [], false);
+
+    expect($this->testHandler->getRecords()[0]->context['client'])->toBe('stripe-connect');
+});
+
+it('reports a stripe call that cannot be recorded to the emergency log', function (): void {
+    $inner = Double::for(ClientInterface::class);
+    $inner->allows('request')->returns(['{}', 200, new CaseInsensitiveArray()]);
+
+    $emergencyLog = captureErrorLog(fn () => (new RecordingStripeClient($inner, $this->recorder))->request('post', 'https://api.stripe.test/v1/refunds', ["X-Bad: line\nbreak"], [], false));
+
+    expect($emergencyLog)->toContain('OpenObserve HTTP capture failed:');
+});
