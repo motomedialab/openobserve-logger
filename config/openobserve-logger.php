@@ -9,8 +9,10 @@ return [
     'username' => env('OPENOBSERVE_USERNAME'),
     'password' => env('OPENOBSERVE_PASSWORD'),
     'timeout' => 2,
-    'connect_timeout' => 1,
+    'connect_timeout' => 0.5,
     'buffer_limit' => 50,
+    'level' => 'debug',
+    'failure_cooldown' => 30,
     'http' => [
         'enabled' => (bool) env('OPENOBSERVE_HTTP_CAPTURE', false),
         'channel' => env('OPENOBSERVE_HTTP_CAPTURE_CHANNEL', 'openobserve'),

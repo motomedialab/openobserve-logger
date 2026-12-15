@@ -11,7 +11,7 @@ use Monolog\Handler\HandlerInterface;
 
 final class CreateOpenObserveLogger
 {
-    private const CHANNEL_KEYS = ['url', 'organisation', 'stream', 'username', 'password', 'buffer_limit'];
+    private const CHANNEL_KEYS = ['url', 'organisation', 'stream', 'username', 'password', 'buffer_limit', 'level', 'failure_cooldown'];
 
     public function __construct(private readonly BufferRegistry $buffers)
     {
@@ -55,9 +55,11 @@ final class CreateOpenObserveLogger
 
         $endpoint = sprintf('%s/api/%s/%s/_json', rtrim($url, '/'), rawurlencode((string) ($config['organisation'] ?? 'default')), rawurlencode((string) ($config['stream'] ?? 'default')));
 
-        $handler = new OpenObserveHandler(resolve('openobserve-logger.client'), $endpoint, (string) ($config['username'] ?? ''), (string) ($config['password'] ?? ''));
+        $level = (string) ($config['level'] ?? 'debug');
 
-        $buffer = new BufferHandler($handler, bufferLimit: $this->bufferLimit($config), flushOnOverflow: true);
+        $handler = new OpenObserveHandler(resolve('openobserve-logger.client'), $endpoint, (string) ($config['username'] ?? ''), (string) ($config['password'] ?? ''), $level, max(0, (int) ($config['failure_cooldown'] ?? 30)));
+
+        $buffer = new BufferHandler($handler, bufferLimit: $this->bufferLimit($config), level: $level, flushOnOverflow: true);
 
         $this->buffers->track($buffer);
 

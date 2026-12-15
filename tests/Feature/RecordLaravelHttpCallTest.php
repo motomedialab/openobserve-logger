@@ -79,6 +79,18 @@ it('records connection failures from the http client', function (): void {
         ->and($record->context['response'])->toBeNull();
 });
 
+it('redacts secrets in connection failure messages from the http client', function (): void {
+    bindRecorderWithHandler($this->testHandler);
+    Http::fake(['www.google-analytics.com/*' => Http::failedConnection('cURL error 28: timed out for https://www.google-analytics.com/mp/collect?api_secret=abc&x=1')]);
+
+    expect(fn () => Http::get('https://www.google-analytics.com/mp/collect?api_secret=abc&x=1'))->toThrow(ConnectionException::class);
+
+    $error = $this->testHandler->getRecords()[0]->context['error'];
+
+    expect($error)->toContain('api_secret=%5BREDACTED%5D&x=1')
+        ->and($error)->not->toContain('abc');
+});
+
 it('records a duration of null when the response has no transfer stats', function (): void {
     bindRecorderWithHandler($this->testHandler);
     Http::fake(['api.example.test/*' => Http::response('ok')]);

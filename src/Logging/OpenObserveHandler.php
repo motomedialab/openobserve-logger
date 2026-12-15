@@ -9,14 +9,22 @@ use Throwable;
 use Monolog\Level;
 use RuntimeException;
 use Monolog\LogRecord;
+use Illuminate\Support\Carbon;
 use GuzzleHttp\ClientInterface;
+use Monolog\Formatter\NormalizerFormatter;
 use Monolog\Handler\AbstractProcessingHandler;
 
 final class OpenObserveHandler extends AbstractProcessingHandler
 {
-    public function __construct(private readonly ClientInterface $http, private readonly string $endpoint, private readonly string $username, private readonly string $password, Level|int|string $level = Level::Debug)
+    private readonly NormalizerFormatter $normalizer;
+
+    private ?int $pausedUntil = null;
+
+    public function __construct(private readonly ClientInterface $http, private readonly string $endpoint, private readonly string $username, private readonly string $password, Level|int|string $level = Level::Debug, private readonly int $failureCooldown = 30)
     {
         parent::__construct($level);
+
+        $this->normalizer = new NormalizerFormatter();
     }
 
     /**
@@ -25,7 +33,7 @@ final class OpenObserveHandler extends AbstractProcessingHandler
     #[Override]
     public function handleBatch(array $records): void
     {
-        $this->send($records);
+        $this->send(array_filter($records, $this->isHandling(...)));
     }
 
     #[Override]
@@ -39,13 +47,19 @@ final class OpenObserveHandler extends AbstractProcessingHandler
      */
     private function send(array $records): void
     {
-        if ($records === []) {
+        if ($records === [] || $this->isPaused()) {
+            return;
+        }
+
+        $documents = array_filter(array_map($this->encode(...), $records), is_string(...));
+
+        if ($documents === []) {
             return;
         }
 
         try {
             $options = [
-                'body' => json_encode(array_map($this->toDocument(...), array_values($records)), JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
+                'body' => '[' . implode(',', $documents) . ']',
                 'headers' => ['Content-Type' => 'application/json'],
             ];
 
@@ -59,7 +73,30 @@ final class OpenObserveHandler extends AbstractProcessingHandler
                 throw new RuntimeException('HTTP ' . $response->getStatusCode());
             }
         } catch (Throwable $throwable) {
-            error_log('OpenObserve ingest failed: ' . $throwable->getMessage());
+            $this->pausedUntil = $this->now() + $this->failureCooldown;
+
+            error_log(sprintf('OpenObserve ingest failed: %s. Skipping sends for %d seconds.', $throwable->getMessage(), $this->failureCooldown));
+        }
+    }
+
+    private function isPaused(): bool
+    {
+        return $this->pausedUntil !== null && $this->now() < $this->pausedUntil;
+    }
+
+    private function now(): int
+    {
+        return Carbon::now()->getTimestamp();
+    }
+
+    private function encode(LogRecord $record): ?string
+    {
+        try {
+            return json_encode($this->toDocument($record), JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR);
+        } catch (Throwable $throwable) {
+            error_log('OpenObserve skipped a log record: ' . $throwable->getMessage());
+
+            return null;
         }
     }
 
@@ -69,11 +106,11 @@ final class OpenObserveHandler extends AbstractProcessingHandler
     private function toDocument(LogRecord $record): array
     {
         return [
+            ...(array) $this->normalizer->normalizeValue($record->context),
             '_timestamp' => (int) $record->datetime->format('Uu'),
             'level' => $record->level->getName(),
             'message' => $record->message,
-            ...$record->context,
-            'extra' => $record->extra,
+            'extra' => $this->normalizer->normalizeValue($record->extra),
         ];
     }
 }

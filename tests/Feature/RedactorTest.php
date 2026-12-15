@@ -64,3 +64,30 @@ it('matches configured redaction entries case-insensitively', function (): void 
         ->and($redactor->uri('https://api.example.test/x?session_id=abc'))->toBe('https://api.example.test/x?session_id=%5BREDACTED%5D')
         ->and(json_decode($redactor->body('{"card_number":"4242"}', 'application/json'), true))->toBe(['card_number' => '[REDACTED]']);
 });
+
+it('redacts urls inside messages and drops appended response bodies', function (): void {
+    $message = "Client error: `GET https://api.example.test/x?api_secret=abc&x=1` resulted in a `401 Unauthorized` response:\n{\"access_token\":\"leak\"";
+
+    expect(resolve(Redactor::class)->message($message))
+        ->toBe('Client error: `GET https://api.example.test/x?api_secret=%5BREDACTED%5D&x=1` resulted in a `401 Unauthorized` response:');
+});
+
+it('redacts every url in a message', function (): void {
+    $message = 'cURL error 7: Failed (see https://curl.haxx.se/libcurl/c/libcurl-errors.html) for https://user:pass@www.google-analytics.com/mp/collect?api_secret=abc&x=1';
+
+    expect(resolve(Redactor::class)->message($message))
+        ->toBe('cURL error 7: Failed (see https://curl.haxx.se/libcurl/c/libcurl-errors.html) for https://www.google-analytics.com/mp/collect?api_secret=%5BREDACTED%5D&x=1');
+});
+
+it('redacts json bodies without a content type', function (): void {
+    expect(resolve(Redactor::class)->body('{"token":"abc","a":1}', ''))->toBe('{"token":"[REDACTED]","a":1}');
+});
+
+it('redacts form encoded bodies without a content type', function (): void {
+    expect(resolve(Redactor::class)->body('grant_type=client_credentials&client_secret=abc', ''))
+        ->toBe('grant_type=client_credentials&client_secret=%5BREDACTED%5D');
+});
+
+it('leaves plain bodies without a content type unchanged', function (): void {
+    expect(resolve(Redactor::class)->body('token is abc', ''))->toBe('token is abc');
+});

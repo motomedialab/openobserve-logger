@@ -14,7 +14,7 @@ use GuzzleHttp\Exception\RequestException;
 
 final readonly class GuzzleRecordingMiddleware
 {
-    public function __construct(private OutboundRequestRecorder $recorder, private string $client)
+    public function __construct(private string $client, private ?OutboundRequestRecorder $recorder = null)
     {
     }
 
@@ -25,19 +25,25 @@ final readonly class GuzzleRecordingMiddleware
                 return $handler($request, $options);
             }
 
+            try {
+                $recorder = $this->recorder ?? resolve(OutboundRequestRecorder::class);
+            } catch (Throwable) {
+                return $handler($request, $options);
+            }
+
             $start = Stopwatch::start();
 
             return $handler($request, $options)->then(
-                function (ResponseInterface $response) use ($request, $start): ResponseInterface {
-                    $this->recorder->record($this->client, $request, $response, Stopwatch::elapsedMs($start));
+                function (ResponseInterface $response) use ($recorder, $request, $start): ResponseInterface {
+                    $recorder->record($this->client, $request, $response, Stopwatch::elapsedMs($start));
 
                     return $response;
                 },
-                function (mixed $reason) use ($request, $start): PromiseInterface {
+                function (mixed $reason) use ($recorder, $request, $start): PromiseInterface {
                     $response = $reason instanceof RequestException ? $reason->getResponse() : null;
                     $exception = $reason instanceof Throwable ? $reason : null;
 
-                    $this->recorder->record($this->client, $request, $response, Stopwatch::elapsedMs($start), $exception);
+                    $recorder->record($this->client, $request, $response, Stopwatch::elapsedMs($start), $exception);
 
                     return Create::rejectionFor($reason);
                 },

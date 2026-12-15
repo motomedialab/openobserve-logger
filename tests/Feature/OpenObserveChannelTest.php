@@ -2,7 +2,9 @@
 
 declare(strict_types=1);
 
+use Monolog\Level;
 use GuzzleHttp\Client;
+use Monolog\LogRecord;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Psr7\Request;
@@ -15,6 +17,7 @@ use Illuminate\Queue\Events\JobFailed;
 use GuzzleHttp\Exception\ConnectException;
 use Illuminate\Queue\Events\JobExceptionOccurred;
 use Motomedialab\OpenObserveLogger\Logging\BufferRegistry;
+use Motomedialab\OpenObserveLogger\Logging\OpenObserveHandler;
 use Motomedialab\OpenObserveLogger\Tests\Fixtures\LogToOpenObserve;
 use Motomedialab\OpenObserveLogger\OpenObserveLoggerServiceProvider;
 
@@ -24,6 +27,26 @@ function bindOpenObserveClient(array $responses, array &$history): void
     $stack->push(Middleware::history($history));
 
     app()->instance('openobserve-logger.client', new Client(['handler' => $stack, 'http_errors' => false]));
+}
+
+function captureErrorLog(Closure $callback): string
+{
+    $errorLog = tempnam(sys_get_temp_dir(), 'o2');
+    $previous = ini_set('error_log', $errorLog);
+
+    try {
+        $callback();
+
+        return (string) file_get_contents($errorLog);
+    } finally {
+        ini_set('error_log', $previous === false ? '' : $previous);
+        unlink($errorLog);
+    }
+}
+
+function ingestedDocuments(array $history, int $index = 0): array
+{
+    return json_decode((string) $history[$index]['request']->getBody(), true);
 }
 
 it('posts buffered records to the json ingest endpoint in one request', function (): void {
@@ -221,4 +244,153 @@ it('falls back to the package buffer limit when a channel sets one below 1', fun
 
 it('keeps the default channel config serialisable', function (): void {
     expect(config('logging.channels.openobserve'))->not->toBeEmpty()->each->toBeScalar();
+});
+
+it('normalises exceptions in the context', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200)], $history);
+    config(['openobserve-logger.url' => 'https://o2.example.test']);
+
+    Log::channel('openobserve')->error('x', ['exception' => new RuntimeException('boom', 5)]);
+    Log::channel('openobserve')->getLogger()->close();
+
+    $exception = ingestedDocuments($history)[0]['exception'];
+
+    expect($exception)->toMatchArray(['class' => RuntimeException::class, 'message' => 'boom', 'code' => 5])
+        ->and($exception['file'])->toContain('OpenObserveChannelTest.php')
+        ->and($exception['trace'])->toBeArray()->not->toBeEmpty();
+});
+
+it('skips a record that cannot be encoded and sends the rest of the batch', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200)], $history);
+    config(['openobserve-logger.url' => 'https://o2.example.test']);
+    $unencodable = new class () implements JsonSerializable {
+        public function jsonSerialize(): array
+        {
+            return ['ratio' => NAN];
+        }
+    };
+
+    $errorLog = captureErrorLog(function () use ($unencodable): void {
+        Log::channel('openobserve')->info('first');
+        Log::channel('openobserve')->info('broken', ['value' => $unencodable, 'stream' => fopen('php://memory', 'r')]);
+        Log::channel('openobserve')->info('last');
+        Log::channel('openobserve')->getLogger()->close();
+    });
+
+    expect($history)->toHaveCount(1)
+        ->and(array_column(ingestedDocuments($history), 'message'))->toBe(['first', 'last'])
+        ->and($errorLog)->toContain('OpenObserve skipped a log record');
+});
+
+it('normalises resources and non-finite floats', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200)], $history);
+    config(['openobserve-logger.url' => 'https://o2.example.test']);
+
+    Log::channel('openobserve')->info('x', ['stream' => fopen('php://memory', 'r'), 'ratio' => NAN]);
+    Log::channel('openobserve')->getLogger()->close();
+
+    expect(ingestedDocuments($history)[0])->toMatchArray(['stream' => '[resource(stream)]', 'ratio' => 'NaN']);
+});
+
+it('drops records below the channel level', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200)], $history);
+    config([
+        'openobserve-logger.url' => 'https://o2.example.test',
+        'logging.channels.errors' => ['driver' => 'openobserve', 'level' => 'error'],
+    ]);
+
+    Log::channel('errors')->info('quiet');
+    Log::channel('errors')->error('loud');
+    Log::channel('errors')->getLogger()->close();
+
+    expect($history)->toHaveCount(1)
+        ->and(array_column(ingestedDocuments($history), 'message'))->toBe(['loud']);
+});
+
+it('drops records below the handler level in a batch', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200)], $history);
+    $handler = new OpenObserveHandler(app('openobserve-logger.client'), 'https://o2.example.test/api/default/default/_json', '', '', level: Level::Error);
+
+    $handler->handleBatch([
+        new LogRecord(new DateTimeImmutable(), 'test', Level::Info, 'quiet'),
+        new LogRecord(new DateTimeImmutable(), 'test', Level::Error, 'loud'),
+    ]);
+
+    expect(array_column(ingestedDocuments($history), 'message'))->toBe(['loud']);
+});
+
+it('sends nothing when every record in a batch is below the handler level', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200)], $history);
+    $handler = new OpenObserveHandler(app('openobserve-logger.client'), 'https://o2.example.test/api/default/default/_json', '', '', level: Level::Error);
+
+    $handler->handleBatch([new LogRecord(new DateTimeImmutable(), 'test', Level::Info, 'quiet')]);
+
+    expect($history)->toBeEmpty();
+});
+
+it('keeps the fixed fields when the context uses the same keys', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200)], $history);
+    config(['openobserve-logger.url' => 'https://o2.example.test']);
+
+    Log::channel('openobserve')->info('real', ['message' => 'fake', 'level' => 'x', '_timestamp' => 1]);
+    Log::channel('openobserve')->getLogger()->close();
+
+    expect(ingestedDocuments($history)[0])->toMatchArray(['message' => 'real', 'level' => 'INFO'])
+        ->and(ingestedDocuments($history)[0]['_timestamp'])->toBeGreaterThan(1_000_000_000_000_000);
+});
+
+it('pauses sends after a failure until the cooldown passes', function (mixed $failure): void {
+    $history = [];
+    bindOpenObserveClient([$failure, new Response(200)], $history);
+    config(['openobserve-logger.url' => 'https://o2.example.test']);
+    $logger = Log::channel('openobserve');
+
+    $errorLog = captureErrorLog(function () use ($logger, &$history): void {
+        $logger->info('fails');
+        $logger->getLogger()->close();
+        $logger->info('skipped');
+        $logger->getLogger()->close();
+        expect($history)->toHaveCount(1);
+
+        $this->travel(29)->seconds();
+        $logger->info('still skipped');
+        $logger->getLogger()->close();
+        expect($history)->toHaveCount(1);
+
+        $this->travel(2)->seconds();
+        $logger->info('sent');
+        $logger->getLogger()->close();
+    });
+
+    expect($history)->toHaveCount(2)
+        ->and(array_column(ingestedDocuments($history, 1), 'message'))->toBe(['sent'])
+        ->and(substr_count($errorLog, 'OpenObserve'))->toBe(1);
+})->with([
+    'connection error' => fn () => new ConnectException('down', new Request('POST', '/')),
+    'server error' => fn () => new Response(500),
+]);
+
+it('lets a channel override the failure cooldown', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(500), new Response(200)], $history);
+    config([
+        'openobserve-logger.url' => 'https://o2.example.test',
+        'logging.channels.eager' => ['driver' => 'openobserve', 'failure_cooldown' => 0],
+    ]);
+
+    captureErrorLog(function (): void {
+        Log::channel('eager')->info('fails');
+        Log::channel('eager')->getLogger()->close();
+        Log::channel('eager')->info('sent');
+        Log::channel('eager')->getLogger()->close();
+    });
+
+    expect($history)->toHaveCount(2);
 });

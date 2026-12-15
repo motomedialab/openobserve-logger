@@ -13,6 +13,10 @@ final readonly class Redactor
 {
     private const MASK = '[REDACTED]';
 
+    private const URL_PATTERN = '~https?://[^\s"\'`<>]+~i';
+
+    private const FORM_PATTERN = '/^[^=&\s]+=[^&\s]*(?:&[^=&\s]+(?:=[^&\s]*)?)*$/';
+
     public function __construct(private Repository $config)
     {
     }
@@ -49,29 +53,48 @@ final readonly class Redactor
         return $scheme . ($parts['host'] ?? '') . $port . ($parts['path'] ?? '') . $query . $fragment;
     }
 
+    /**
+     * Redacts every URL in an exception message and drops anything after the first line,
+     * where HTTP clients append a snippet of the response body.
+     */
+    public function message(string $message): string
+    {
+        $firstLine = rtrim(explode("\n", $message, 2)[0], "\r");
+
+        return (string) preg_replace_callback(self::URL_PATTERN, fn (array $matches): string => $this->uri($matches[0]), $firstLine);
+    }
+
     public function body(string $body, string $contentType): string
     {
         $type = strtolower(trim(explode(';', $contentType)[0]));
 
         if ($type === 'application/json' || str_ends_with($type, '+json')) {
-            return $this->json($body);
+            return $this->json($body) ?? $body;
         }
 
         if ($type === 'application/x-www-form-urlencoded') {
             return $this->encodedPairs($body, 'body');
         }
 
+        if ($type === '') {
+            return $this->json($body) ?? (preg_match(self::FORM_PATTERN, $body) === 1 ? $this->encodedPairs($body, 'body') : $body);
+        }
+
         return $body;
     }
 
-    private function json(string $body): string
+    private function json(string $body): ?string
     {
         try {
             $decoded = json_decode($body, false, 512, JSON_THROW_ON_ERROR);
 
+            if (! is_array($decoded) && ! $decoded instanceof stdClass) {
+                return null;
+            }
+
             return json_encode($this->redactStructure($decoded), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION);
         } catch (JsonException) {
-            return $body;
+            return null;
         }
     }
 

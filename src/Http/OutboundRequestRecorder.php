@@ -34,16 +34,31 @@ final readonly class OutboundRequestRecorder
                 'outcome' => $this->outcome($response)->value,
                 'trace_id' => $this->traceId(),
                 'origin' => $this->origin(),
-                'user_id' => auth()->id(),
+                'user_id' => $this->userId(),
                 'environment' => config('app.env'),
                 'hostname' => gethostname(),
                 'duration_ms' => $durationMs,
                 'request' => $this->requestContext($request),
                 'response' => $response instanceof ResponseInterface ? $this->responseContext($response) : null,
-                'error' => $exception?->getMessage(),
+                'error' => $exception instanceof Throwable ? $this->redactor->message($exception->getMessage()) : null,
             ]);
         } catch (Throwable) {
             return;
+        }
+    }
+
+    private function userId(): int|string|null
+    {
+        try {
+            if (! app()->bound('auth')) {
+                return null;
+            }
+
+            $auth = app('auth')->guard();
+
+            return $auth->hasUser() ? $auth->id() : null;
+        } catch (Throwable) {
+            return null;
         }
     }
 

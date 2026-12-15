@@ -27,7 +27,7 @@ beforeEach(function (): void {
     $this->mock = new MockHandler();
     $this->client = function () {
         $stack = HandlerStack::create($this->mock);
-        $stack->push(new GuzzleRecordingMiddleware($this->recorder, 'example-sdk'), 'openobserve-logger');
+        $stack->push(new GuzzleRecordingMiddleware('example-sdk', $this->recorder), 'openobserve-logger');
 
         return new Client(['handler' => $stack]);
     };
@@ -55,6 +55,18 @@ it('records rejected guzzle requests and rethrows', function (): void {
 
     expect($record->context['outcome'])->toBe('connection_failed')
         ->and($record->context['error'])->toBe('refused');
+});
+
+it('redacts secrets in rejected guzzle request messages', function (): void {
+    $url = 'https://www.google-analytics.com/mp/collect?api_secret=abc&x=1';
+    $this->mock->append(new ConnectException("cURL error 7: refused for {$url}", new Request('GET', $url)));
+
+    expect(fn () => ($this->client)()->get($url))->toThrow(ConnectException::class);
+
+    $error = $this->testHandler->getRecords()[0]->context['error'];
+
+    expect($error)->toContain('api_secret=%5BREDACTED%5D&x=1')
+        ->and($error)->not->toContain('abc');
 });
 
 it('records http errors from guzzle', function (): void {
@@ -94,4 +106,27 @@ it('passes guzzle requests straight through when capture is disabled', function 
 it('builds a handler stack with the middleware pushed', function (): void {
     expect((string) OpenObserveLogger::guzzleHandlerStack('example-sdk'))->toContain('openobserve-logger')
         ->and(OpenObserveLogger::guzzleMiddleware('example-sdk'))->toBeInstanceOf(GuzzleRecordingMiddleware::class);
+});
+
+it('does not resolve the recorder when capture is disabled', function (): void {
+    config(['openobserve-logger.http.enabled' => false]);
+    $this->mock->append(new Response(200));
+    $stack = HandlerStack::create($this->mock);
+    $stack->push(OpenObserveLogger::guzzleMiddleware('example-sdk'));
+
+    (new Client(['handler' => $stack]))->get('https://api.example.test/things');
+
+    expect(app()->resolved(OutboundRequestRecorder::class))->toBeFalse();
+});
+
+it('resolves the recorder lazily when capture is enabled', function (): void {
+    app()->instance(OutboundRequestRecorder::class, $this->recorder);
+    $this->mock->append(new Response(200));
+    $stack = HandlerStack::create($this->mock);
+    $stack->push(OpenObserveLogger::guzzleMiddleware('example-sdk'));
+
+    (new Client(['handler' => $stack]))->get('https://api.example.test/things');
+
+    expect($this->testHandler->getRecords())->toHaveCount(1)
+        ->and($this->testHandler->getRecords()[0]->context['client'])->toBe('example-sdk');
 });

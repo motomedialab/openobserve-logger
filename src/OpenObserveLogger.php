@@ -14,7 +14,7 @@ final class OpenObserveLogger
 {
     public static function guzzleMiddleware(string $client): GuzzleRecordingMiddleware
     {
-        return new GuzzleRecordingMiddleware(resolve(OutboundRequestRecorder::class), $client);
+        return new GuzzleRecordingMiddleware($client);
     }
 
     public static function guzzleHandlerStack(string $client): HandlerStack

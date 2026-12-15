@@ -9,8 +9,10 @@ use GuzzleHttp\Psr7\Utils;
 use GuzzleHttp\Psr7\Request;
 use Psr\Log\LoggerInterface;
 use GuzzleHttp\Psr7\Response;
+use Illuminate\Auth\GenericUser;
 use Monolog\Handler\TestHandler;
 use GuzzleHttp\Psr7\NoSeekStream;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Context;
 use Illuminate\Http\Request as HttpRequest;
@@ -214,4 +216,35 @@ it('records the route name as the origin of a named http request', function (): 
     $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/one'), new Response(200), 1.0);
 
     expect($this->testHandler->getRecords()[0]->context['origin'])->toBe(['type' => 'http', 'name' => 'orders.show']);
+});
+
+it('records the id of an already resolved user', function (): void {
+    Auth::setUser(new GenericUser(['id' => 7]));
+
+    $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/one'), new Response(200), 1.0);
+
+    expect($this->testHandler->getRecords()[0]->context['user_id'])->toBe(7);
+});
+
+it('does not resolve the user to record it', function (): void {
+    $resolved = false;
+    Auth::viaRequest('probe', function () use (&$resolved): GenericUser {
+        $resolved = true;
+
+        return new GenericUser(['id' => 7]);
+    });
+    config(['auth.guards.probe' => ['driver' => 'probe'], 'auth.defaults.guard' => 'probe']);
+
+    $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/one'), new Response(200), 1.0);
+
+    expect($resolved)->toBeFalse()
+        ->and($this->testHandler->getRecords()[0]->context['user_id'])->toBeNull();
+});
+
+it('records without a user when auth is not bound', function (): void {
+    $this->app->offsetUnset('auth');
+
+    $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/one'), new Response(200), 1.0);
+
+    expect($this->testHandler->getRecords()[0]->context['user_id'])->toBeNull();
 });
