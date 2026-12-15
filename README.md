@@ -28,7 +28,7 @@ The service provider is registered automatically. To publish the config file:
 php artisan vendor:publish --tag=openobserve-logger-config
 ```
 
-Requires PHP 8.2+ and Laravel 11, 12 or 13. The Stripe SDK (`stripe/stripe-php`) is suggested, not required. It is only needed if you want to record Stripe calls.
+Requires PHP 8.3+ and Laravel 12 or 13. The Stripe SDK (`stripe/stripe-php`) is suggested, not required. It is only needed if you want to record Stripe calls.
 
 ## Configuration
 
