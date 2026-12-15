@@ -1,0 +1,95 @@
+<?php
+
+declare(strict_types=1);
+
+use Monolog\Logger;
+use JMac\Testing\Double;
+use Stripe\ApiRequestor;
+use Monolog\Handler\TestHandler;
+use Stripe\Util\CaseInsensitiveArray;
+use Stripe\HttpClient\ClientInterface;
+use Stripe\Exception\ApiConnectionException;
+use Motomedialab\OpenObserveLogger\Http\Redactor;
+use Motomedialab\OpenObserveLogger\Http\BodyReader;
+use Motomedialab\OpenObserveLogger\OpenObserveLogger;
+use Motomedialab\OpenObserveLogger\Http\RecordingStripeClient;
+use Motomedialab\OpenObserveLogger\Http\OutboundRequestRecorder;
+
+beforeEach(function (): void {
+    config(['openobserve-logger.http.enabled' => true]);
+
+    $this->testHandler = new TestHandler();
+    $this->recorder = new OutboundRequestRecorder(resolve(Redactor::class), resolve(BodyReader::class), new Logger('outbound', [$this->testHandler]));
+});
+
+afterEach(function (): void {
+    ApiRequestor::setHttpClient(null);
+});
+
+it('records stripe requests with the secret key redacted', function (): void {
+    $result = ['{"id":"re_1"}', 200, new CaseInsensitiveArray(['Content-Type' => 'application/json'])];
+    $inner = Double::for(ClientInterface::class);
+    $inner->allows('request')->returns($result);
+
+    $returned = (new RecordingStripeClient($inner, $this->recorder))->request(
+        'post',
+        'https://api.stripe.test/v1/refunds',
+        ['Authorization: Bearer sk_live_secret', 'Content-Type: application/x-www-form-urlencoded'],
+        ['amount' => 500, 'charge' => 'ch_1'],
+        false,
+    );
+
+    $record = $this->testHandler->getRecords()[0];
+
+    expect($returned)->toBe($result)
+        ->and($record->context['client'])->toBe('stripe')
+        ->and($record->context['request']['headers']['Authorization'])->toBe(['[REDACTED]'])
+        ->and($record->context['request']['body'])->toContain('amount=500')
+        ->and($record->context['response']['status'])->toBe(200)
+        ->and($record->context['response']['headers']['content-type'])->toBe(['application/json']);
+});
+
+it('appends params as the query for get requests', function (): void {
+    $inner = Double::for(ClientInterface::class);
+    $inner->allows('request')->returns(['{}', 200, new CaseInsensitiveArray()]);
+
+    (new RecordingStripeClient($inner, $this->recorder))->request('get', 'https://api.stripe.test/v1/charges', [], ['limit' => 3], false);
+
+    expect($this->testHandler->getRecords()[0]->context['request']['url'])->toContain('limit=3');
+});
+
+it('records stripe connection failures and rethrows', function (): void {
+    $inner = Double::for(ClientInterface::class);
+    $inner->allows('request')->throws(new ApiConnectionException('no route'));
+
+    expect(fn () => (new RecordingStripeClient($inner, $this->recorder))->request('post', 'https://api.stripe.test/v1/refunds', [], ['amount' => 1], false))
+        ->toThrow(ApiConnectionException::class);
+
+    $record = $this->testHandler->getRecords()[0];
+
+    expect($record->context['outcome'])->toBe('connection_failed')
+        ->and($record->context['error'])->toBe('no route');
+});
+
+it('records a placeholder for file uploads', function (): void {
+    $inner = Double::for(ClientInterface::class);
+    $inner->allows('request')->returns(['{}', 200, new CaseInsensitiveArray()]);
+
+    (new RecordingStripeClient($inner, $this->recorder))->request('post', 'https://files.stripe.test/v1/files', [], ['file' => new CURLFile(__FILE__)], true);
+
+    expect($this->testHandler->getRecords()[0]->context['request']['body'])->toBe('[multipart upload]');
+});
+
+it('does not wire stripe when capture is disabled', function (): void {
+    config(['openobserve-logger.http.enabled' => false]);
+
+    OpenObserveLogger::captureStripe();
+
+    expect(ApiRequestor::httpClient())->not->toBeInstanceOf(RecordingStripeClient::class);
+});
+
+it('wires stripe when capture is enabled', function (): void {
+    OpenObserveLogger::captureStripe();
+
+    expect(ApiRequestor::httpClient())->toBeInstanceOf(RecordingStripeClient::class);
+});
