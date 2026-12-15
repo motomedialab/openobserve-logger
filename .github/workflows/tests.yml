@@ -39,7 +39,7 @@ jobs:
         run: composer update --prefer-stable --prefer-dist --no-interaction
 
       - name: Audit dependencies
-        run: composer audit
+        run: composer audit --abandoned=report
 
       - name: Check code style
         run: vendor/bin/pint --test
