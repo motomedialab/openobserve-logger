@@ -248,8 +248,10 @@ Run the test suite with:
 
 ```bash
 composer install
-vendor/bin/pest
+composer test
 ```
+
+Run `composer lint` to check code style (Pint), pending automated refactors (Rector) and static analysis (Larastan, level 8) without changing any files. Use `composer format` and `composer refactor` to apply the fixes.
 
 In your own tests, make sure the channel never ships logs by setting `OPENOBSERVE_URL` to an empty value in `phpunit.xml`:
 
