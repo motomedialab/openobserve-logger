@@ -45,7 +45,17 @@ Set these in your `.env` file:
 | `OPENOBSERVE_HTTP_CAPTURE_CHANNEL` | `openobserve` | The log channel that recorded calls are written to.          |
 | `OPENOBSERVE_HTTP_MAX_BODY_BYTES`  | `65536`       | Maximum body size stored per request or response.            |
 
-The published config file also holds `timeout` (2 seconds), `connect_timeout` (1 second), `buffer_limit` (50 records), `http.max_parse_bytes` and the `http.redact` lists.
+The published config file also holds:
+
+| Key                | Default | Description                                                                 |
+|--------------------|---------|-----------------------------------------------------------------------------|
+| `timeout`          | `2`     | Seconds to wait for OpenObserve to respond.                                 |
+| `connect_timeout`  | `0.5`   | Seconds to wait for a connection to OpenObserve.                            |
+| `buffer_limit`     | `50`    | Records held before a batch is sent.                                        |
+| `level`            | `debug` | The minimum level sent. Records below it are dropped.                       |
+| `failure_cooldown` | `30`    | Seconds to stop sending after a failed ingest. `0` turns the pause off.     |
+
+It also holds `http.max_parse_bytes` and the `http.redact` lists.
 
 If `OPENOBSERVE_URL` is empty, the channel is created but discards everything.
 
@@ -63,7 +73,9 @@ use Illuminate\Support\Facades\Log;
 Log::channel('openobserve')->warning('Payment retry scheduled', ['order_id' => 123]);
 ```
 
-Context keys become top-level fields in OpenObserve. Each record also has `_timestamp`, `level`, `message` and `extra`.
+Context keys become top-level fields in OpenObserve. Each record also has `_timestamp`, `level`, `message` and `extra`. These four always hold the record's own values, so a context key with the same name is ignored.
+
+Context values are normalised the way Monolog's own formatters do it. An exception becomes its `class`, `message`, `code`, `file` and `trace`, dates become strings and resources become a short description. If one record still cannot be encoded, it is skipped and noted in `error_log`, and the rest of the batch is sent.
 
 To send your normal application logs there, add it to your stack in `.env`:
 
@@ -74,7 +86,7 @@ LOG_STACK=daily,openobserve
 
 ### Extra channels per stream
 
-Define more channels with the same driver to write to other streams. Any of `url`, `organisation`, `stream`, `username`, `password` and `buffer_limit` can be overridden. Anything you leave out falls back to the package config.
+Define more channels with the same driver to write to other streams. Any of `url`, `organisation`, `stream`, `username`, `password`, `buffer_limit`, `level` and `failure_cooldown` can be overridden. Anything you leave out falls back to the package config.
 
 ```php
 // config/logging.php
@@ -82,6 +94,7 @@ Define more channels with the same driver to write to other streams. Any of `url
     'audit' => [
         'driver' => 'openobserve',
         'stream' => 'audit',
+        'level' => 'warning',
     ],
 ],
 ```
@@ -97,7 +110,19 @@ Records are held in memory and sent as one batch. A buffer is flushed:
 
 This means a queue worker logging to `openobserve` inside a job sees those records in OpenObserve once the job ends, not when the worker exits.
 
-Failures never throw. A failed ingest is written to `error_log` and the records are dropped.
+Other long-running processes, such as `schedule:work` or your own daemons, are not flushed between tasks. Their records are sent when the buffer reaches `buffer_limit` or when the process shuts down. To send them sooner, flush the buffers yourself:
+
+```php
+use Motomedialab\OpenObserveLogger\Logging\BufferRegistry;
+
+app(BufferRegistry::class)->flush();
+```
+
+### When OpenObserve is unreachable
+
+Failures never throw. A failed ingest, whether a connection error or a non-2xx response, is written to `error_log` and the records are dropped.
+
+After a failure the channel stops sending for `failure_cooldown` seconds (30 by default) within that PHP process. Batches flushed in that window are dropped without a request, so a slow or down OpenObserve does not add a timeout to every request or job. The failure is written to `error_log` once per window, not once per batch. The short `connect_timeout` keeps the first failed attempt cheap.
 
 ## Recording outbound HTTP calls
 
@@ -158,13 +183,13 @@ Each call becomes one log record. The message looks like `POST api.example.com/v
 | `environment`        | `app.env`.                                                        |
 | `hostname`           | The server's hostname.                                            |
 | `outcome`            | `success`, `http_error` (status 400 or above) or `connection_failed`. |
-| `trace_id`           | A UUID shared by every call in the same request, job or command.  |
+| `trace_id`           | A UUID shared by every call in the same request, job or command. Queued jobs inherit the trace ID of the request or job that dispatched them, so calls can be correlated across the dispatch. |
 | `origin`             | `type` (`http`, `job` or `console`) and `name` (route name, job class or command). |
-| `user_id`            | The authenticated user's ID, if any.                              |
+| `user_id`            | The authenticated user's ID, if the user has already been resolved. The recorder never triggers authentication itself. |
 | `duration_ms`        | How long the call took.                                           |
 | `request`            | `method`, `url`, `host`, `path`, `headers`, `body` and `body_bytes`. |
 | `response`           | `status`, `headers`, `body` and `body_bytes`. Null if there was no response. |
-| `error`              | The exception message for failed connections.                     |
+| `error`              | The exception message for failed calls. URLs in it are redacted like `request.url`, and any response body the HTTP client appends after the first line is dropped. |
 
 The log level is `info` for success, `warning` for 4xx and `error` for 5xx or a failed connection.
 
@@ -175,6 +200,8 @@ Sensitive values are replaced with `[REDACTED]` before anything is stored.
 - Headers are matched by name, case-insensitively.
 - Query string values are matched by key, in the logged URL.
 - JSON bodies are matched by key at any depth. Form bodies are matched by key, including nested keys such as `user[password]`.
+- Bodies without a content type are treated as JSON if they parse as JSON, then as form data if they look like `key=value&...`.
+- URLs in exception messages are redacted like the request URL.
 - Other body types are stored as they are, so avoid capturing endpoints that return secrets in plain text.
 
 The defaults are:
@@ -203,6 +230,8 @@ To change them, publish the config and edit `http.redact`. Your list replaces th
 
 `body_bytes` always holds the real size, when it is known.
 
+Capture has a cost. Every text body up to `http.max_parse_bytes` is read and parsed so it can be redacted, on the request's own thread. Lower `max_parse_bytes` if you capture endpoints with large payloads.
+
 ## OpenObserve setup
 
 The package only needs somewhere to send logs. In OpenObserve:
@@ -221,7 +250,15 @@ composer install
 vendor/bin/pest
 ```
 
-In your own tests, point the channel at nothing by leaving `OPENOBSERVE_URL` empty, or fake the HTTP client as normal. Capture is off by default, so it will not affect your tests.
+In your own tests, make sure the channel never ships logs by setting `OPENOBSERVE_URL` to an empty value in `phpunit.xml`:
+
+```xml
+<php>
+    <env name="OPENOBSERVE_URL" value=""/>
+</php>
+```
+
+The channel then discards everything. Capture is off by default, so it will not affect your tests.
 
 ## License
 
