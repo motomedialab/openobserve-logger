@@ -1,0 +1,66 @@
+name: run-tests
+
+on:
+  workflow_dispatch:
+
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [ ubuntu-latest ]
+        php: ['8.2', '8.3', '8.4', '8.5']
+        laravel: ['11.*', '12.*', '13.*']
+        testbench: ['9.*', '10.*', '11.*']
+        stability: [ prefer-stable ]
+        exclude:
+          - laravel: '11.*'
+            testbench: '10.*'
+          - laravel: '11.*'
+            testbench: '11.*'
+          - laravel: '12.*'
+            testbench: '9.*'
+          - laravel: '12.*'
+            testbench: '11.*'
+          - laravel: '13.*'
+            testbench: '9.*'
+          - laravel: '13.*'
+            testbench: '10.*'
+          - laravel: '13.*'
+            php: '8.2'
+
+    name: P${{ matrix.php }} - L${{ matrix.laravel }} - ${{ matrix.stability }} - ${{ matrix.os }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: curl, mbstring, fileinfo
+          coverage: none
+
+      - name: Install dependencies
+        run: |
+          composer require "laravel/framework:${{ matrix.laravel }}" "orchestra/testbench:${{ matrix.testbench }}" --dev --no-interaction --no-update
+          composer update --${{ matrix.stability }} --prefer-dist --no-interaction
+
+      - name: Run static analysis
+        run: vendor/bin/phpstan analyse
+
+      - name: Ensure code structure
+        run: vendor/bin/pint --test
+
+      - name: Run tests
+        run: vendor/bin/pest
