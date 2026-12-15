@@ -12,7 +12,7 @@ use Monolog\Handler\HandlerInterface;
 
 final class CreateOpenObserveLogger
 {
-    private const array CHANNEL_KEYS = ['url', 'organisation', 'stream', 'username', 'password', 'timeout', 'connect_timeout', 'buffer_limit', 'level', 'failure_cooldown', 'context_key'];
+    private const array CHANNEL_KEYS = ['url', 'organisation', 'stream', 'username', 'password', 'timeout', 'connect_timeout', 'buffer_limit', 'level', 'failure_cooldown', 'cooldown_store', 'compress', 'max_batch_bytes', 'context_key'];
 
     private const array MERGED_KEYS = ['headers', 'guzzle', 'fields'];
 
@@ -78,10 +78,12 @@ final class CreateOpenObserveLogger
             (string) ($config['password'] ?? ''),
             $this->reporter,
             $level,
-            max(0, (int) ($config['failure_cooldown'] ?? 30)),
+            new Cooldown($endpoint, max(0, (int) ($config['failure_cooldown'] ?? 30)), isset($config['cooldown_store']) ? (string) $config['cooldown_store'] : null),
             $this->requestOptions($config),
             $this->fields($config),
             isset($config['context_key']) ? (string) $config['context_key'] : null,
+            (bool) ($config['compress'] ?? true),
+            max(0, (int) ($config['max_batch_bytes'] ?? 1048576)),
         );
 
         $formatter = $channelConfig['formatter'] ?? 'default';

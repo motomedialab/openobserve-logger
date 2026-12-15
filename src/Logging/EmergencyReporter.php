@@ -13,6 +13,8 @@ final class EmergencyReporter
 {
     private ?Logger $logger = null;
 
+    private ?string $path = null;
+
     public function report(string $message, ?Throwable $exception = null): void
     {
         try {
@@ -24,8 +26,14 @@ final class EmergencyReporter
 
     private function logger(): Logger
     {
-        $path = config('logging.channels.emergency.path', storage_path('logs/laravel.log'));
+        $path = (string) config('logging.channels.emergency.path', storage_path('logs/laravel.log'));
 
-        return $this->logger ??= new Logger('openobserve-logger', [new StreamHandler((string) $path, Level::Warning)]);
+        if (! $this->logger instanceof Logger || $this->path !== $path) {
+            $this->logger?->close();
+            $this->logger = new Logger('openobserve-logger', [new StreamHandler($path, Level::Warning)]);
+            $this->path = $path;
+        }
+
+        return $this->logger;
     }
 }

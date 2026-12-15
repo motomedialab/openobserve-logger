@@ -18,7 +18,9 @@ use Illuminate\Support\Facades\Log;
 use Monolog\Processor\TagProcessor;
 use Monolog\Formatter\JsonFormatter;
 use Monolog\Formatter\LineFormatter;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Queue\Events\JobFailed;
+use Illuminate\Contracts\Cache\Factory;
 use Monolog\Processor\ProcessIdProcessor;
 use GuzzleHttp\Exception\ConnectException;
 use Illuminate\Queue\Events\JobExceptionOccurred;
@@ -29,6 +31,7 @@ use Motomedialab\OpenObserveLogger\Logging\OpenObserveFormatter;
 use Motomedialab\OpenObserveLogger\Tests\Fixtures\LogToOpenObserve;
 use Motomedialab\OpenObserveLogger\Tests\Fixtures\UseLineFormatter;
 use Motomedialab\OpenObserveLogger\OpenObserveLoggerServiceProvider;
+use Motomedialab\OpenObserveLogger\Tests\Fixtures\MessageOnlyFormatter;
 
 function bindOpenObserveClient(array $responses, array &$history): void
 {
@@ -52,9 +55,17 @@ function captureErrorLog(Closure $callback): string
     }
 }
 
+function ingestedBody(array $history, int $index = 0): string
+{
+    $request = $history[$index]['request'];
+    $body = (string) $request->getBody();
+
+    return $request->getHeaderLine('Content-Encoding') === 'gzip' ? gzdecode($body) : $body;
+}
+
 function ingestedDocuments(array $history, int $index = 0): array
 {
-    return json_decode((string) $history[$index]['request']->getBody(), true);
+    return json_decode(ingestedBody($history, $index), true);
 }
 
 it('posts buffered records to the json ingest endpoint in one request', function (): void {
@@ -69,7 +80,7 @@ it('posts buffered records to the json ingest endpoint in one request', function
 
     $logger->getLogger()->close();
 
-    $payload = json_decode((string) $history[0]['request']->getBody(), true);
+    $payload = ingestedDocuments($history);
 
     expect($history)->toHaveCount(1)
         ->and((string) $history[0]['request']->getUri())->toBe('https://o2.example.test/api/default/default/_json')
@@ -117,7 +128,7 @@ it('sends records containing invalid utf-8', function (): void {
     Log::channel('openobserve')->getLogger()->close();
 
     expect($history)->toHaveCount(1)
-        ->and(json_decode((string) $history[0]['request']->getBody(), true))->toHaveCount(1);
+        ->and(ingestedDocuments($history))->toHaveCount(1);
 });
 
 it('sends no auth header without a username', function (): void {
@@ -196,7 +207,7 @@ it('flushes buffers after a queued job', function (): void {
     dispatch(new LogToOpenObserve('inside the job'));
 
     expect($history)->toHaveCount(1)
-        ->and(array_column(json_decode((string) $history[0]['request']->getBody(), true), 'message'))->toBe(['before the job', 'inside the job']);
+        ->and(array_column(ingestedDocuments($history), 'message'))->toBe(['before the job', 'inside the job']);
 });
 
 it('flushes buffers when the app terminates', function (): void {
@@ -279,6 +290,9 @@ it('reads the package settings from the environment', function (string $variable
     ['OPENOBSERVE_LEVEL', 'warning', 'level', 'warning'],
     ['OPENOBSERVE_FAILURE_COOLDOWN', '60', 'failure_cooldown', 60],
     ['OPENOBSERVE_CONTEXT_KEY', 'context', 'context_key', 'context'],
+    ['OPENOBSERVE_COOLDOWN_STORE', 'redis', 'cooldown_store', 'redis'],
+    ['OPENOBSERVE_COMPRESS', 'false', 'compress', false],
+    ['OPENOBSERVE_MAX_BATCH_BYTES', '2048', 'max_batch_bytes', 2048],
 ]);
 
 it('keeps the shared http client free of request options', function (): void {
@@ -676,3 +690,265 @@ it('does not throw when the emergency path cannot be written', function (string 
     'a directory' => fn () => sys_get_temp_dir(),
     'a missing directory' => '/nonexistent/dir/file.log',
 ]);
+
+it('shares the failure cooldown with the handlers of later requests', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(500), new Response(200)], $history);
+    config(['openobserve-logger.url' => 'https://o2.example.test']);
+
+    $errorLog = captureErrorLog(function () use (&$history): void {
+        Log::channel('openobserve')->info('fails');
+        Log::channel('openobserve')->getLogger()->close();
+
+        Log::forgetChannel('openobserve');
+        Log::channel('openobserve')->info('skipped by the next request');
+        Log::channel('openobserve')->getLogger()->close();
+        expect($history)->toHaveCount(1);
+
+        $this->travel(31)->seconds();
+        Log::forgetChannel('openobserve');
+        Log::channel('openobserve')->info('sent');
+        Log::channel('openobserve')->getLogger()->close();
+    });
+
+    expect($history)->toHaveCount(2)
+        ->and(array_column(ingestedDocuments($history, 1), 'message'))->toBe(['sent'])
+        ->and(substr_count($errorLog, 'OpenObserve ingest failed'))->toBe(1);
+});
+
+it('stores the failure cooldown in the configured cache store', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(500)], $history);
+    config([
+        'openobserve-logger.url' => 'https://o2.example.test',
+        'openobserve-logger.cooldown_store' => 'second',
+        'cache.stores.second' => ['driver' => 'array'],
+    ]);
+
+    captureErrorLog(function (): void {
+        Log::channel('openobserve')->info('fails');
+        Log::channel('openobserve')->getLogger()->close();
+    });
+
+    expect(Cache::store('second')->has('openobserve-logger:paused:' . sha1('https://o2.example.test/api/default/default/_json')))->toBeTrue()
+        ->and(Cache::has('openobserve-logger:paused:' . sha1('https://o2.example.test/api/default/default/_json')))->toBeFalse();
+});
+
+it('keeps the failure cooldown in the process when a channel uses the memory store', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(500), new Response(200), new Response(200)], $history);
+    config([
+        'openobserve-logger.url' => 'https://o2.example.test',
+        'logging.channels.local' => ['driver' => 'openobserve', 'cooldown_store' => 'memory'],
+    ]);
+
+    captureErrorLog(function () use (&$history): void {
+        Log::channel('local')->info('fails');
+        Log::channel('local')->getLogger()->close();
+        Log::channel('local')->info('skipped in this process');
+        Log::channel('local')->getLogger()->close();
+        expect($history)->toHaveCount(1);
+
+        Log::forgetChannel('local');
+        Log::channel('local')->info('sent by the next request');
+        Log::channel('local')->getLogger()->close();
+    });
+
+    expect($history)->toHaveCount(2);
+});
+
+it('pauses in the process when the cache throws', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(500), new Response(200)], $history);
+    config(['openobserve-logger.url' => 'https://o2.example.test']);
+    $cache = Double::for(Factory::class);
+    $cache->allows('store')->throws(new RuntimeException('cache down'));
+    app()->instance(Factory::class, $cache);
+    app()->instance('cache', $cache);
+
+    $errorLog = captureErrorLog(function (): void {
+        Log::channel('openobserve')->info('fails');
+        expect(fn () => Log::channel('openobserve')->getLogger()->close())->not->toThrow(Throwable::class);
+        Log::channel('openobserve')->info('skipped');
+        Log::channel('openobserve')->getLogger()->close();
+    });
+
+    expect($history)->toHaveCount(1)
+        ->and($errorLog)->toContain('OpenObserve ingest failed')
+        ->and($errorLog)->not->toContain('cache down');
+});
+
+it('gzips the request body by default', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200)], $history);
+    config(['openobserve-logger.url' => 'https://o2.example.test']);
+
+    Log::channel('openobserve')->info('x');
+    Log::channel('openobserve')->getLogger()->close();
+
+    expect($history[0]['request']->getHeaderLine('Content-Encoding'))->toBe('gzip')
+        ->and(json_decode(gzdecode((string) $history[0]['request']->getBody()), true)[0]['message'])->toBe('x');
+});
+
+it('sends an uncompressed body when compression is off', function (array $config, string $channel): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200)], $history);
+    config(['openobserve-logger.url' => 'https://o2.example.test', 'logging.channels.plain' => ['driver' => 'openobserve'], ...$config]);
+
+    Log::channel($channel)->info('x');
+    Log::channel($channel)->getLogger()->close();
+
+    expect($history[0]['request']->hasHeader('Content-Encoding'))->toBeFalse()
+        ->and(json_decode((string) $history[0]['request']->getBody(), true)[0]['message'])->toBe('x');
+})->with([
+    'in the package config' => [['openobserve-logger.compress' => false], 'openobserve'],
+    'on the channel' => [['logging.channels.plain' => ['driver' => 'openobserve', 'compress' => false]], 'plain'],
+]);
+
+it('ignores a content encoding set in the headers', function (bool $compress, array $expected): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200)], $history);
+    config([
+        'openobserve-logger.url' => 'https://o2.example.test',
+        'openobserve-logger.compress' => $compress,
+        'openobserve-logger.headers' => ['content-encoding' => 'br'],
+    ]);
+
+    Log::channel('openobserve')->info('x');
+    Log::channel('openobserve')->getLogger()->close();
+
+    expect($history[0]['request']->getHeader('Content-Encoding'))->toBe($expected);
+})->with([
+    'compressed' => [true, ['gzip']],
+    'uncompressed' => [false, []],
+]);
+
+function logMessagesToSmallBatches(array $channel, array $messages): void
+{
+    config([
+        'openobserve-logger.url' => 'https://o2.example.test',
+        'logging.channels.small' => ['driver' => 'openobserve', 'formatter' => MessageOnlyFormatter::class, 'buffer_limit' => 0, ...$channel],
+    ]);
+
+    foreach ($messages as $message) {
+        Log::channel('small')->info($message);
+    }
+
+    Log::channel('small')->getLogger()->close();
+}
+
+it('splits a batch into requests that stay within the max batch bytes before compression', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200), new Response(200)], $history);
+
+    logMessagesToSmallBatches(['max_batch_bytes' => 21], ['a', 'b', 'c']);
+
+    expect($history)->toHaveCount(2)
+        ->and($history[0]['request']->getHeaderLine('Content-Encoding'))->toBe('gzip')
+        ->and(ingestedBody($history))->toBe('[{"m":"a"},{"m":"b"}]')
+        ->and(ingestedBody($history, 1))->toBe('[{"m":"c"}]');
+});
+
+it('sends a record bigger than the max batch bytes on its own', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200), new Response(200), new Response(200)], $history);
+
+    logMessagesToSmallBatches(['max_batch_bytes' => 5], ['a', 'b', 'c']);
+
+    expect($history)->toHaveCount(3)
+        ->and(ingestedBody($history, 2))->toBe('[{"m":"c"}]');
+});
+
+it('sends the whole batch in one request with a max batch bytes of 0', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200)], $history);
+    config(['openobserve-logger.max_batch_bytes' => 5]);
+
+    logMessagesToSmallBatches(['max_batch_bytes' => 0], ['a', 'b', 'c']);
+
+    expect($history)->toHaveCount(1)
+        ->and(ingestedBody($history))->toBe('[{"m":"a"},{"m":"b"},{"m":"c"}]');
+});
+
+it('drops the rest of a batch when one of its requests fails', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200), new Response(500), new Response(200)], $history);
+
+    $errorLog = captureErrorLog(fn () => logMessagesToSmallBatches(['max_batch_bytes' => 11], ['a', 'b', 'c']));
+
+    expect($history)->toHaveCount(2)
+        ->and(substr_count($errorLog, 'OpenObserve ingest failed'))->toBe(1);
+});
+
+it('reports the status, error header and start of the body of a failed ingest', function (): void {
+    $history = [];
+    $body = "Unauthorized\n   request\t" . str_repeat('x', 400);
+    bindOpenObserveClient([new Response(401, ['X-Error-Message' => 'invalid credentials'], $body)], $history);
+    config(['openobserve-logger.url' => 'https://o2.example.test']);
+
+    $errorLog = captureErrorLog(function (): void {
+        Log::channel('openobserve')->info('x');
+        Log::channel('openobserve')->getLogger()->close();
+    });
+
+    expect($errorLog)->toContain('OpenObserve ingest failed: HTTP 401')
+        ->and($errorLog)->toContain('invalid credentials')
+        ->and($errorLog)->toContain('Unauthorized request ' . str_repeat('x', 276))
+        ->and($errorLog)->not->toContain(str_repeat('x', 277));
+});
+
+it('reports records that OpenObserve rejected without pausing', function (): void {
+    $history = [];
+    $partial = json_encode(['code' => 200, 'status' => [['name' => 'default', 'successful' => 47, 'failed' => 3, 'error' => 'bad field']]]);
+    bindOpenObserveClient([new Response(200, [], $partial), new Response(200)], $history);
+    config(['openobserve-logger.url' => 'https://o2.example.test']);
+
+    $errorLog = captureErrorLog(function (): void {
+        Log::channel('openobserve')->info('partly rejected');
+        Log::channel('openobserve')->getLogger()->close();
+        Log::channel('openobserve')->info('sent');
+        Log::channel('openobserve')->getLogger()->close();
+    });
+
+    expect($history)->toHaveCount(2)
+        ->and($errorLog)->toContain('OpenObserve rejected 3 of 50 records in stream default: bad field')
+        ->and($errorLog)->not->toContain('OpenObserve ingest failed');
+});
+
+it('ignores a successful response body it does not recognise', function (string $body): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200, [], $body)], $history);
+    config(['openobserve-logger.url' => 'https://o2.example.test']);
+
+    $errorLog = captureErrorLog(function (): void {
+        Log::channel('openobserve')->info('x');
+        Log::channel('openobserve')->getLogger()->close();
+    });
+
+    expect($errorLog)->toBe('');
+})->with([
+    'not json' => 'ok',
+    'a json list' => '[1,2]',
+    'no status' => '{"code":200}',
+    'a status string' => '{"status":"ok"}',
+    'a failed count that is not a number' => '{"status":[{"name":"default","failed":"x"}]}',
+    'no failures' => '{"code":200,"status":[{"name":"default","successful":1,"failed":0}]}',
+]);
+
+it('writes to the new emergency path when it changes', function (): void {
+    $first = tempnam(sys_get_temp_dir(), 'o2');
+    $second = tempnam(sys_get_temp_dir(), 'o2');
+
+    try {
+        config(['logging.channels.emergency.path' => $first]);
+        app(EmergencyReporter::class)->report('first message');
+        config(['logging.channels.emergency.path' => $second]);
+        app(EmergencyReporter::class)->report('second message');
+
+        expect(file_get_contents($first))->toContain('first message')->not->toContain('second message')
+            ->and(file_get_contents($second))->toContain('second message');
+    } finally {
+        unlink($first);
+        unlink($second);
+    }
+});

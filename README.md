@@ -119,6 +119,9 @@ You only need to publish it to change the advanced settings or the redaction lis
 | `OPENOBSERVE_BUFFER_LIMIT` | `50` | How many records are held before a batch is sent. `0` means no limit. See [The buffer limit](#the-buffer-limit). |
 | `OPENOBSERVE_LEVEL` | `debug` | The lowest level that is sent. Anything below it is dropped. |
 | `OPENOBSERVE_FAILURE_COOLDOWN` | `30` | Seconds to stop sending after a failed ingest. `0` turns this off. |
+| `OPENOBSERVE_COOLDOWN_STORE` | none | The cache store that shares the cooldown between requests and processes. Empty uses your default cache store. `memory` keeps it in each PHP process. See [When OpenObserve is unreachable](#when-openobserve-is-unreachable). |
+| `OPENOBSERVE_COMPRESS` | `true` | Gzips each ingest request. Set to `false` to send plain JSON. |
+| `OPENOBSERVE_MAX_BATCH_BYTES` | `1048576` | The most JSON sent in one request (1 MB), measured before compression. Bigger batches are split. `0` means no limit. |
 | `OPENOBSERVE_CONTEXT_KEY` | none | Nests the log context under this field instead of spreading it. See [Nesting the context](#nesting-the-context). |
 | `OPENOBSERVE_HTTP_CAPTURE` | `false` | Turns on recording of outbound HTTP calls. |
 | `OPENOBSERVE_HTTP_CAPTURE_CHANNEL` | `openobserve` | The log channel recorded calls are written to. |
@@ -156,6 +159,7 @@ For example, to reach OpenObserve behind Cloudflare Access, through a proxy:
 Things to know:
 
 - The package always sends `Content-Type: application/json`. A `Content-Type` in `headers` is ignored.
+- The package sets `Content-Encoding` itself, based on `compress`. A `Content-Encoding` in `headers` is ignored.
 - Set timeouts with `timeout` and `connect_timeout`, not inside `guzzle`.
 - Set headers with `headers`, not inside `guzzle`.
 - If `OPENOBSERVE_USERNAME` is set, the package sends the basic auth header itself.
@@ -254,6 +258,9 @@ Each one can override any of these settings:
 - `buffer_limit`
 - `level`
 - `failure_cooldown`
+- `cooldown_store`
+- `compress`
+- `max_batch_bytes`
 - `context_key`
 - `headers`
 - `guzzle`
@@ -444,6 +451,22 @@ Because of step 2, sending logs does not slow down the response your users see.
 
 Because of step 3, records written inside a queue job reach OpenObserve as soon as that job ends, not when the worker stops.
 
+### How a batch is sent
+
+Each batch is sent as a JSON array to OpenObserve's `_json` ingest endpoint.
+
+The request body is gzipped, with a `Content-Encoding: gzip` header.
+OpenObserve decompresses it before reading it.
+If PHP cannot gzip the body, it is sent uncompressed instead.
+
+A batch bigger than `max_batch_bytes` (1 MB by default) is split into several requests, sent one after the other.
+The size is measured on the JSON before it is gzipped.
+Records keep their order, and a single record bigger than the limit is sent in a request of its own.
+
+> **Note**
+> Some proxies and load balancers reject compressed requests.
+> If yours does, turn compression off with `OPENOBSERVE_COMPRESS=false`.
+
 ### The buffer limit
 
 | `buffer_limit` | What happens |
@@ -478,16 +501,75 @@ app(BufferRegistry::class)->flush();
 
 The package never throws an exception into your app.
 
-If an ingest fails, because of a connection error or a non-2xx response:
+### When an ingest fails
+
+An ingest fails when OpenObserve cannot be reached, or answers with a status that is not 2xx.
+
+When that happens:
 
 1. The failure is written to Laravel's emergency log.
-2. That batch of records is dropped.
-3. The channel stops sending for `failure_cooldown` seconds (30 by default) in that PHP process.
+2. The records in that request are dropped. They are not retried.
+3. If the batch was split into several requests, the requests not yet sent are dropped too.
+4. Sends to that OpenObserve endpoint are paused for `failure_cooldown` seconds (30 by default).
 
-During the cooldown, batches are dropped without trying to connect.
+During the pause, batches are dropped without trying to connect.
 This stops a slow or broken OpenObserve from adding a timeout to every request or job.
 
-The failure is reported once per cooldown, not once per batch.
+Set `failure_cooldown` to `0` to turn the pause off. Every batch then tries to send.
+
+### How the pause is shared
+
+By default, the pause is stored in your app's default cache store.
+
+This means it is shared by every PHP-FPM request, queue worker and Artisan command that uses that cache.
+When one of them sees a failure, the others stop sending too, until the pause ends.
+
+Only the process that actually tried the send writes the failure to the emergency log.
+So you see roughly one failure per cooldown, not one per request.
+
+Choose where the pause is kept with `cooldown_store`:
+
+| `cooldown_store` | Where the pause is kept |
+|---|---|
+| Left empty (`null`) | Your app's default cache store. |
+| A store name from `config/cache.php`, such as `redis` | That cache store. |
+| `memory` | Only inside the PHP process that saw the failure. |
+
+With `memory`, each process pauses on its own.
+Under PHP-FPM a new handler is created for every request, so the pause has no effect between requests there.
+Use `memory` only if you do not want the package to touch your cache.
+
+The pause applies per OpenObserve endpoint.
+Channels that write to the same URL, organisation and stream share one pause.
+
+> **Tip**
+> A fast shared store, such as Redis, Memcached or APCu, works best.
+> The `array` store is never shared, and the `database` store adds a query to every batch.
+
+> **Note**
+> If the cache store throws an error, the package carries on and keeps the pause in memory for that process instead.
+> The cache error is not reported.
+
+### When OpenObserve rejects some records
+
+OpenObserve can accept a request but still reject some of the records in it, for example because a field has the wrong type.
+
+When that happens:
+
+- The rejection is written to the emergency log, such as `OpenObserve rejected 3 of 50 records in stream my-app: <the error from OpenObserve>`.
+- Sending is **not** paused, because OpenObserve itself is working.
+- The rejected records are not retried.
+
+### What the emergency log message contains
+
+A failed ingest is logged as a warning starting with `OpenObserve ingest failed:`, followed by:
+
+- the error, such as a connection error, or the HTTP status, for example `HTTP 401`;
+- the `X-Error-Message` header OpenObserve sent, if there was one;
+- the first 300 bytes of the response body, on a single line;
+- how many seconds sends are paused for, unless `failure_cooldown` is `0`.
+
+The exception is attached, so its class and stack trace are logged too.
 
 ### Where the emergency log is
 

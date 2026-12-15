@@ -37,7 +37,7 @@ function captureOpenObserve(array &$history, int $responses = 1): void
     $stack->push(Middleware::history($history));
 
     app()->instance('openobserve-logger.client', new Client(['handler' => $stack, 'http_errors' => false]));
-    config(['openobserve-logger.url' => 'https://o2.example.test', 'openobserve-logger.http.enabled' => true, 'queue.default' => 'sync']);
+    config(['openobserve-logger.url' => 'https://o2.example.test', 'openobserve-logger.compress' => false, 'openobserve-logger.http.enabled' => true, 'queue.default' => 'sync']);
 }
 
 function ingestedMessages(array $history): array
