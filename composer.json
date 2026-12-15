@@ -37,7 +37,7 @@
     "stripe/stripe-php": "^16.0|^17.0|^18.0|^19.0"
   },
   "suggest": {
-    "stripe/stripe-php": "To record Stripe API calls"
+    "stripe/stripe-php": "Optional Stripe support - records Stripe API calls"
   },
   "autoload": {
     "psr-4": {

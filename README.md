@@ -12,7 +12,7 @@ A buffered Laravel log driver for [OpenObserve](https://openobserve.ai), with op
 - Adds an `openobserve` log driver and a ready-made `openobserve` channel.
 - Buffers log records and sends them to OpenObserve in batches, so a request makes one ingest call, not one per line.
 - Never throws. If OpenObserve is down or slow, the failure goes to PHP's `error_log` and your app carries on.
-- Can record every outbound API call (Laravel's HTTP client, Guzzle-based SDKs and Stripe) as structured, redacted log records. This is off by default.
+- Can record every outbound API call made through Laravel's HTTP client or a Guzzle-based SDK as structured, redacted log records. This is off by default.
 
 ## Installation
 
@@ -28,7 +28,7 @@ The service provider is registered automatically. To publish the config file:
 php artisan vendor:publish --tag=openobserve-logger-config
 ```
 
-Requires PHP 8.3+ and Laravel 12 or 13. The Stripe SDK (`stripe/stripe-php`) is suggested, not required. It is only needed if you want to record Stripe calls.
+Requires PHP 8.3+ and Laravel 12 or 13.
 
 ## Configuration
 
@@ -158,28 +158,13 @@ If you already build a handler stack, push the middleware onto it instead:
 $stack->push(OpenObserveLogger::guzzleMiddleware('algolia'), 'openobserve-logger');
 ```
 
-### Stripe
-
-The Stripe SDK uses its own HTTP client. Call `captureStripe()` after you have configured Stripe, for example in a service provider's `boot()` method:
-
-```php
-use Stripe\Stripe;
-use Motomedialab\OpenObserveLogger\OpenObserveLogger;
-
-Stripe::setApiKey(config('services.stripe.secret'));
-
-OpenObserveLogger::captureStripe();
-```
-
-It wraps whichever HTTP client Stripe is currently using, so call it after any custom client is set. It does nothing if capture is disabled or the Stripe SDK is not installed. Calling it twice is safe. Stripe calls are recorded with the client name `stripe`.
-
 ### What is recorded
 
-Each call becomes one log record. The message looks like `POST api.example.com/v1/charges 200`, or `failed` if there was no response.
+Each call becomes one log record. The message looks like `POST api.example.com/v1/orders 200`, or `failed` if there was no response.
 
 | Field                | Description                                                       |
 |----------------------|-------------------------------------------------------------------|
-| `client`             | `laravel-http`, `stripe`, or the name you gave the middleware.    |
+| `client`             | `laravel-http`, or the name you gave the middleware. `stripe` if you use [optional Stripe support](#optional-stripe-support). |
 | `app`                | `app.name`.                                                       |
 | `environment`        | `app.env`.                                                        |
 | `hostname`           | The server's hostname.                                            |
@@ -232,6 +217,27 @@ To change them, publish the config and edit `http.redact`. Your list replaces th
 `body_bytes` always holds the real size, when it is known.
 
 Capture has a cost. Every text body up to `http.max_payload_bytes` (1 MB by default) is read and parsed so it can be redacted, on the request's own thread. Lower `OPENOBSERVE_HTTP_MAX_PAYLOAD_BYTES` if you capture endpoints with large payloads.
+
+## Optional Stripe support
+
+Stripe support is optional. The package does not require the Stripe SDK, and nothing Stripe-related runs unless you turn it on. Skip this section if your app does not use `stripe/stripe-php`.
+
+The Stripe SDK sends requests through its own HTTP client, not Laravel's, so its calls are not recorded automatically. To record them, call `captureStripe()` after you have configured Stripe, for example in a service provider's `boot()` method:
+
+```php
+use Stripe\Stripe;
+use Motomedialab\OpenObserveLogger\OpenObserveLogger;
+
+Stripe::setApiKey(config('services.stripe.secret'));
+
+OpenObserveLogger::captureStripe();
+```
+
+- It wraps whichever HTTP client Stripe is currently using, so call it after any custom client is set.
+- It does nothing if HTTP capture is disabled or the Stripe SDK is not installed.
+- Calling it twice is safe.
+- Stripe calls are recorded with the client name `stripe`, and the secret key in the `Authorization` header is redacted like any other credential.
+- Works with `stripe/stripe-php` 16 to 19.
 
 ## OpenObserve setup
 
