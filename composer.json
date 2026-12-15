@@ -1,0 +1,69 @@
+{
+  "name": "motomedialab/openobserve-logger",
+  "description": "A buffered Laravel log driver for OpenObserve, with optional outbound HTTP capture",
+  "keywords": [
+    "openobserve",
+    "logging",
+    "monolog",
+    "laravel",
+    "motomedialab"
+  ],
+  "homepage": "https://github.com/motomedialab/openobserve-logger",
+  "license": "MIT",
+  "authors": [
+    {
+      "name": "Chris Page",
+      "email": "hello@motomedialab.com",
+      "role": "Developer"
+    }
+  ],
+  "require": {
+    "php": "^8.2",
+    "guzzlehttp/guzzle": "^7.8",
+    "illuminate/http": "^11.0|^12.0|^13.0",
+    "illuminate/log": "^11.0|^12.0|^13.0",
+    "illuminate/queue": "^11.0|^12.0|^13.0",
+    "illuminate/support": "^11.0|^12.0|^13.0",
+    "monolog/monolog": "^3.0"
+  },
+  "require-dev": {
+    "jasonmccreary/double": "^0.6",
+    "larastan/larastan": "^2.0|^3.0",
+    "laravel/pint": "^v1.23",
+    "orchestra/testbench": "^9.0|^10.0|^11.0",
+    "pestphp/pest": "^2.0|^3.0|^4.0|^5.0",
+    "stripe/stripe-php": "^16.0|^17.0|^18.0|^19.0"
+  },
+  "suggest": {
+    "stripe/stripe-php": "To record Stripe API calls"
+  },
+  "autoload": {
+    "psr-4": {
+      "Motomedialab\\OpenObserveLogger\\": "src/"
+    }
+  },
+  "autoload-dev": {
+    "psr-4": {
+      "Motomedialab\\OpenObserveLogger\\": "src/",
+      "Motomedialab\\OpenObserveLogger\\Tests\\": "tests/"
+    }
+  },
+  "extra": {
+    "laravel": {
+      "providers": [
+        "Motomedialab\\OpenObserveLogger\\OpenObserveLoggerServiceProvider"
+      ]
+    }
+  },
+  "config": {
+    "sort-packages": true,
+    "allow-plugins": {
+      "pestphp/pest-plugin": true
+    },
+    "audit": {
+      "ignore": {
+        "laravel/framework": "*"
+      }
+    }
+  }
+}
