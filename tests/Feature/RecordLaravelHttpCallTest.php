@@ -188,6 +188,17 @@ it('keeps default redaction when the published config has a partial http section
         ->and(json_decode($context['body'], true))->toBe(['password' => '[REDACTED]']);
 });
 
+it('keeps the new defaults when an old published config has full redaction lists and no exceptions', function (): void {
+    $published = ['enabled' => true, 'redact' => ['headers' => ['authorization', 'cookie'], 'query' => ['key'], 'body' => ['password']]];
+    config(['openobserve-logger' => ['http' => $published]]);
+    (new OpenObserveLoggerServiceProvider($this->app))->register();
+    $redactor = resolve(Redactor::class);
+
+    expect(config('openobserve-logger.http.redact_except'))->toBe(['headers' => [], 'query' => [], 'body' => []])
+        ->and($redactor->headers(['Authorization' => ['a'], 'X-Auth-Token' => ['b']]))->toBe(['Authorization' => ['[REDACTED]'], 'X-Auth-Token' => ['[REDACTED]']])
+        ->and($redactor->uri('https://api.example.test/a?key=k&signature=s'))->toBe('https://api.example.test/a?key=%5BREDACTED%5D&signature=%5BREDACTED%5D');
+});
+
 it('does not register the listener when disabled at boot', function (): void {
     Event::forget(ResponseReceived::class);
     config(['openobserve-logger.http.enabled' => false]);

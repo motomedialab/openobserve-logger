@@ -79,9 +79,9 @@ final class OpenObserveLoggerServiceProvider extends ServiceProvider
     {
         $defaults = require __DIR__ . '/../config/openobserve-logger.php';
         $http = (array) config('openobserve-logger.http', []);
-        $redact = (array) ($http['redact'] ?? []);
 
-        $http['redact'] = $redact + $defaults['http']['redact'];
+        $http['redact'] = (array) ($http['redact'] ?? []) + $defaults['http']['redact'];
+        $http['redact_except'] = (array) ($http['redact_except'] ?? []) + $defaults['http']['redact_except'];
 
         config()->set('openobserve-logger.http', $http + $defaults['http']);
     }

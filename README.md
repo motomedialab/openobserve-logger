@@ -139,7 +139,8 @@ These settings have no environment variable:
 | `headers` | `[]` | Extra HTTP headers sent with every ingest, such as Cloudflare Access headers. |
 | `guzzle` | `[]` | Extra [Guzzle request options](https://docs.guzzlephp.org/en/stable/request-options.html), such as `proxy` or `verify`. |
 | `fields` | `[]` | Extra fields added to every record. See [Adding fields to every record](#adding-fields-to-every-record). |
-| `http.redact` | see [Redaction](#redaction) | The headers, query keys and body keys that are redacted. |
+| `http.redact` | `[]` | Extra headers, query keys and body keys to redact, on top of the defaults. See [Redaction](#redaction). |
+| `http.redact_except` | `[]` | Default entries you want to stop redacting. See [Redaction](#redaction). |
 
 For example, to reach OpenObserve behind Cloudflare Access, through a proxy:
 
@@ -682,52 +683,85 @@ Sensitive values are replaced with `[REDACTED]` before anything is stored.
 ### What is checked
 
 - **Headers** are matched by name.
-- **Query strings** are matched by key, in the logged URL.
-- **JSON bodies** are matched by key, at any depth.
-- **Form bodies** are matched by key, including nested keys such as `user[password]`.
-- **Bodies with no content type** are treated as JSON if they parse as JSON, otherwise as form data if they look like `key=value&...`.
-- **Error messages** have any URLs in them redacted the same way as the request URL.
+- **Query strings** are matched by key, in the logged URL. Any `user:password@` part is removed.
+- **URLs in headers** are redacted like the request URL. This covers `Location`, `Content-Location`, `Referer` and `Link`.
+- **Error messages** have every URL in them redacted like the request URL. Anything after the first line is dropped.
+- **Bodies** are matched by key. How depends on the content type:
+
+| Content type | How the body is checked |
+|---|---|
+| Anything ending in `json`, such as `application/json`, `text/json` or `application/vnd.api+json` | JSON keys at any depth. |
+| `application/x-ndjson`, `application/jsonl`, `application/json-seq` and similar | Each line on its own, as JSON. Lines that are not JSON are checked like plain text. |
+| `application/x-www-form-urlencoded` | Form keys. |
+| Anything containing `xml`, such as `application/xml` or `application/soap+xml` | XML element and attribute names. |
+| `text/plain`, other `text/*` types, anything else, or no content type | Checked as JSON if it parses, otherwise as form data if it looks like `key=value&...`, otherwise as XML if it starts with `<`. |
+
+Form keys match if any part of a nested key is listed.
+For example, `password[new]`, `token[0]`, `user[password]` and `auth[client_secret][value]` are all redacted.
+
+XML elements and attributes match on their name without any namespace prefix.
+For example, `<ns:Password>secret</ns:Password>` becomes `<ns:Password>[REDACTED]</ns:Password>`, and `token="abc"` becomes `token="[REDACTED]"`.
+Only elements that hold plain text or CDATA are masked. An element that holds other elements is left alone, but its children are still checked.
 
 All matching ignores upper and lower case.
 
+> **Note**
+> If an XML body is too complex to check safely, it is stored as `[body not redacted: too complex]` instead.
+> The raw body is never stored when a check fails.
+
 > **Warning**
-> Other body types, such as plain text or XML, are stored as they are.
-> Avoid recording endpoints that return secrets in those formats.
+> Secrets in free text are not detected.
+> A body is only redacted where the secret sits under a listed key in JSON, form data or XML.
+> A sentence such as `your token is abc123` is stored as it is.
 
 ### The default lists
 
 **Headers**
 
-`authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `api-key`, `x-api-key`, `x-algolia-api-key`, `accesskey`, `x-goog-api-key`
+`authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `api-key`, `x-api-key`, `x-algolia-api-key`, `accesskey`, `x-goog-api-key`, `x-auth-token`, `x-access-token`, `x-csrf-token`, `x-xsrf-token`, `x-amz-security-token`
 
 **Query keys**
 
-`api_secret`, `access_token`, `key`, `api_key`, `apikey`, `token`, `client_secret`, `password`
+`api_secret`, `access_token`, `key`, `api_key`, `apikey`, `token`, `client_secret`, `password`, `signature`, `sig`, `x-amz-signature`, `x-amz-credential`, `x-amz-security-token`
 
 **Body keys**
 
-`password`, `client_secret`, `access_token`, `refresh_token`, `id_token`, `api_key`, `apikey`, `secret`, `token`, `client_assertion`
+`password`, `client_secret`, `access_token`, `refresh_token`, `id_token`, `api_key`, `apikey`, `api_secret`, `secret`, `secret_key`, `private_key`, `token`, `client_assertion`
 
 ### Changing the lists
 
 1. Publish the config file.
-2. Edit `http.redact` in `config/openobserve-logger.php`.
+2. Add entries to `http.redact` to redact more.
+3. Add entries to `http.redact_except` to stop redacting a default entry.
 
 ```php
 // config/openobserve-logger.php
 
 'http' => [
     'redact' => [
-        'headers' => ['authorization', 'cookie', 'x-internal-secret'],
+        'headers' => ['x-internal-secret'],
+        'body' => ['card_number'],
+    ],
+
+    'redact_except' => [
+        'query' => ['key'],
     ],
 ],
 ```
 
+This example redacts `x-internal-secret` headers and `card_number` body keys as well as the defaults.
+It also logs the `key` query parameter, which is redacted by default.
+
 Things to know:
 
-- A list you set **replaces** the default list for that key, so copy across any defaults you still want.
-- A list you leave out keeps the package default.
+- Entries in `http.redact` are **added** to the defaults. You cannot remove a default by leaving it out.
+- Entries in `http.redact_except` are removed, even if they are also in `http.redact`.
+- Both are matched ignoring upper and lower case.
+- Config files published by older versions list the old defaults in `http.redact`. That still works, as the entries just repeat the defaults.
 - Any `http` setting you leave out keeps the package default.
+
+> **Tip**
+> Only use `http.redact_except` for values that are safe to store, such as a public Google Maps key.
 
 ---
 
@@ -740,6 +774,7 @@ Things to know:
 | Body over 1 MB | `[Payload too large]`. The body is not read or redacted. |
 | Binary content, such as an image or PDF | `[binary image/png]`, with the real content type. |
 | A stream that cannot be rewound | `[stream not captured]`, so your code can still read it. |
+| An XML body too complex to redact safely | `[body not redacted: too complex]`. |
 
 `body_bytes` always holds the real size, when it is known.
 
