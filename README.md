@@ -114,6 +114,12 @@ You only need to publish it to change the advanced settings or the redaction lis
 | `OPENOBSERVE_STREAM` | `default` | The stream to write to. |
 | `OPENOBSERVE_USERNAME` | none | The ingest user's username (basic auth). |
 | `OPENOBSERVE_PASSWORD` | none | The ingest user's password. |
+| `OPENOBSERVE_TIMEOUT` | `2` | Seconds to wait for OpenObserve to respond. |
+| `OPENOBSERVE_CONNECT_TIMEOUT` | `0.5` | Seconds to wait for a connection to OpenObserve. |
+| `OPENOBSERVE_BUFFER_LIMIT` | `50` | How many records are held before a batch is sent. `0` means no limit. See [The buffer limit](#the-buffer-limit). |
+| `OPENOBSERVE_LEVEL` | `debug` | The lowest level that is sent. Anything below it is dropped. |
+| `OPENOBSERVE_FAILURE_COOLDOWN` | `30` | Seconds to stop sending after a failed ingest. `0` turns this off. |
+| `OPENOBSERVE_CONTEXT_KEY` | none | Nests the log context under this field instead of spreading it. See [Nesting the context](#nesting-the-context). |
 | `OPENOBSERVE_HTTP_CAPTURE` | `false` | Turns on recording of outbound HTTP calls. |
 | `OPENOBSERVE_HTTP_CAPTURE_CHANNEL` | `openobserve` | The log channel recorded calls are written to. |
 | `OPENOBSERVE_HTTP_MAX_BODY_BYTES` | `65536` | The most of each body that is stored (64 KB). |
@@ -121,14 +127,38 @@ You only need to publish it to change the advanced settings or the redaction lis
 
 ### Settings in the published config file
 
+Every environment variable above has a matching key in the config file, such as `timeout` for `OPENOBSERVE_TIMEOUT`.
+
+These settings have no environment variable:
+
 | Key | Default | What it does |
 |---|---|---|
-| `timeout` | `2` | Seconds to wait for OpenObserve to respond. |
-| `connect_timeout` | `0.5` | Seconds to wait for a connection to OpenObserve. |
-| `buffer_limit` | `50` | How many records are held before a batch is sent. |
-| `level` | `debug` | The lowest level that is sent. Anything below it is dropped. |
-| `failure_cooldown` | `30` | Seconds to stop sending after a failed ingest. `0` turns this off. |
+| `headers` | `[]` | Extra HTTP headers sent with every ingest, such as Cloudflare Access headers. |
+| `guzzle` | `[]` | Extra [Guzzle request options](https://docs.guzzlephp.org/en/stable/request-options.html), such as `proxy` or `verify`. |
+| `fields` | `[]` | Extra fields added to every record. See [Adding fields to every record](#adding-fields-to-every-record). |
 | `http.redact` | see [Redaction](#redaction) | The headers, query keys and body keys that are redacted. |
+
+For example, to reach OpenObserve behind Cloudflare Access, through a proxy:
+
+```php
+// config/openobserve-logger.php
+
+'headers' => [
+    'CF-Access-Client-Id' => env('CF_ACCESS_CLIENT_ID'),
+    'CF-Access-Client-Secret' => env('CF_ACCESS_CLIENT_SECRET'),
+],
+
+'guzzle' => [
+    'proxy' => 'http://proxy.internal:3128',
+],
+```
+
+Things to know:
+
+- The package always sends `Content-Type: application/json`. A `Content-Type` in `headers` is ignored.
+- Set timeouts with `timeout` and `connect_timeout`, not inside `guzzle`.
+- Set headers with `headers`, not inside `guzzle`.
+- If `OPENOBSERVE_USERNAME` is set, the package sends the basic auth header itself.
 
 > **Note**
 > If `OPENOBSERVE_URL` is empty, the channel still works but discards everything.
@@ -165,16 +195,39 @@ Your logs now go to both your local files and OpenObserve.
 
 ### What a record looks like in OpenObserve
 
-Every record has these four fields:
+Every record has these fixed fields:
 
-- `_timestamp`
-- `level`
-- `message`
-- `extra`
+| Field | What it holds |
+|---|---|
+| `_timestamp` | When the record was written, in microseconds. |
+| `level` | The level name, such as `INFO` or `ERROR`. |
+| `message` | The log message. |
+| `extra` | Anything added by Monolog processors. |
+| `channel` | The Monolog channel name. This is the stream name, unless the channel sets `name`. |
+
+Every record also has these default fields:
+
+| Field | What it holds |
+|---|---|
+| `app` | Your `app.name`. |
+| `environment` | Your `app.env`. |
+| `hostname` | The server's hostname. |
 
 Each key in the log context becomes its own top-level field.
+To nest the context under one field instead, see [Nesting the context](#nesting-the-context).
 
-If a context key is called `_timestamp`, `level`, `message` or `extra`, it is ignored, so the real values are never overwritten.
+### Which value wins
+
+When two sources use the same field name, the later one in this list wins:
+
+1. The default fields (`app`, `environment`, `hostname`).
+2. The package `fields`.
+3. The channel `fields`.
+4. The log context.
+5. The fixed fields (`_timestamp`, `level`, `message`, `extra`, `channel`).
+
+So the log context can override `app` or one of your `fields`.
+It can never overwrite a fixed field.
 
 Context values are converted the same way Monolog's own formatters do it:
 
@@ -196,11 +249,29 @@ Each one can override any of these settings:
 - `stream`
 - `username`
 - `password`
+- `timeout`
+- `connect_timeout`
 - `buffer_limit`
 - `level`
 - `failure_cooldown`
+- `context_key`
+- `headers`
+- `guzzle`
+- `fields`
 
 Anything you leave out comes from the package config.
+
+`headers`, `guzzle` and `fields` are merged with the package config key by key, and the channel's value wins.
+Every other setting replaces the package value.
+
+Channels also accept Laravel's standard channel options:
+
+- `name`
+- `formatter` and `formatter_with`
+- `processors`
+- `tap`
+
+See [Customising records](#customising-records) for how to use them.
 
 ```php
 // config/logging.php
@@ -214,6 +285,148 @@ Anything you leave out comes from the package config.
 ],
 ```
 
+### Customising records
+
+#### Adding fields to every record
+
+Use `fields` to add your own fields to every record.
+
+Set them in the package config for every channel, or on a single channel:
+
+```php
+// config/logging.php
+
+'payments' => [
+    'driver' => 'openobserve',
+    'stream' => 'payments',
+    'fields' => ['team' => 'payments', 'region' => 'eu'],
+],
+```
+
+See [Which value wins](#which-value-wins) for what happens when names clash.
+
+#### Nesting the context
+
+By default, each context key becomes its own top-level field.
+
+OpenObserve gives each field a column type the first time it sees it.
+If two parts of your app log the same key with different types, such as `id` as a number in one place and a string in another, the second one can clash.
+
+To avoid this, set `OPENOBSERVE_CONTEXT_KEY` (or `context_key` on a channel) to nest all context under one field:
+
+```dotenv
+OPENOBSERVE_CONTEXT_KEY=context
+```
+
+`Log::info('Paid', ['order_id' => 5])` is then stored as `context.order_id`, not `order_id`.
+
+A record with no context has no `context` field.
+
+> **Tip**
+> To keep the context spread out on one channel while the package config nests it, set `'context_key' => ''` on that channel.
+
+#### Changing the channel name
+
+The `channel` field and the Monolog channel name are the channel's `stream` by default.
+
+Set `name` to use something else:
+
+```php
+// config/logging.php
+
+'audit' => [
+    'driver' => 'openobserve',
+    'stream' => 'audit',
+    'name' => 'audit-trail',
+],
+```
+
+#### Using your own formatter
+
+Set `formatter` to any Monolog formatter class, and `formatter_with` to its constructor arguments.
+This works the same way as Laravel's own `monolog` driver.
+
+```php
+// config/logging.php
+
+use Monolog\Formatter\LineFormatter;
+
+'lines' => [
+    'driver' => 'openobserve',
+    'formatter' => LineFormatter::class,
+    'formatter_with' => ['format' => '%level_name%: %message%'],
+],
+```
+
+What is sent depends on what the formatter returns:
+
+| Formatter returns | What is sent |
+|---|---|
+| An array | That array, as the whole record. |
+| A string holding a JSON object, such as from `JsonFormatter` | That JSON, as the whole record. |
+| Any other string, such as from `LineFormatter` | The normal record, with `message` set to the formatted string. |
+
+Leave `formatter` out, or set it to `default`, to keep the package formatter.
+
+> **Note**
+> With an array or JSON object formatter, the record is exactly what the formatter returns.
+> The fixed and default fields are only added if the formatter adds them.
+
+#### Adding processors
+
+Set `processors` to a list of Monolog processor classes.
+
+Use the `processor` and `with` form to pass constructor arguments:
+
+```php
+// config/logging.php
+
+use Monolog\Processor\TagProcessor;
+use Monolog\Processor\ProcessIdProcessor;
+
+'processed' => [
+    'driver' => 'openobserve',
+    'processors' => [
+        ProcessIdProcessor::class,
+        ['processor' => TagProcessor::class, 'with' => ['tags' => ['checkout']]],
+    ],
+],
+```
+
+Whatever a processor adds lands in the record's `extra` field.
+
+#### Using a tap
+
+Laravel's `tap` option works too.
+
+A tap can set a formatter, or push processors onto the channel's handlers:
+
+```php
+// config/logging.php
+
+'tapped' => [
+    'driver' => 'openobserve',
+    'tap' => [App\Logging\CustomiseOpenObserve::class],
+],
+```
+
+```php
+namespace App\Logging;
+
+use Illuminate\Log\Logger;
+use Monolog\Formatter\LineFormatter;
+
+class CustomiseOpenObserve
+{
+    public function __invoke(Logger $logger): void
+    {
+        foreach ($logger->getHandlers() as $handler) {
+            $handler->setFormatter(new LineFormatter('[%channel%] %message%'));
+        }
+    }
+}
+```
+
 ---
 
 ## When logs are sent
@@ -222,7 +435,7 @@ Records are held in memory and sent as one batch.
 
 A batch is sent:
 
-1. when the buffer reaches `buffer_limit` records (50 by default);
+1. when the buffer reaches `buffer_limit` records (50 by default), unless `buffer_limit` is `0`;
 2. after the HTTP response has been sent to the user;
 3. after each queue job finishes, whether it succeeds, throws or fails;
 4. when PHP shuts down.
@@ -230,6 +443,20 @@ A batch is sent:
 Because of step 2, sending logs does not slow down the response your users see.
 
 Because of step 3, records written inside a queue job reach OpenObserve as soon as that job ends, not when the worker stops.
+
+### The buffer limit
+
+| `buffer_limit` | What happens |
+|---|---|
+| A positive number | A batch is sent each time the buffer holds that many records. |
+| `0` | No limit. Records are only sent at steps 2 to 4 above. |
+| A negative number | Treated as `0`. |
+| Left out, or `null`, on a channel | The package `buffer_limit` is used. |
+
+> **Warning**
+> With `0`, records stay in memory until a flush point.
+> In a long-running process that is never flushed, memory grows with every record until the process stops.
+> Use a positive limit there, or flush the buffers yourself as shown below.
 
 ### Long-running processes
 
@@ -334,9 +561,6 @@ If there was no response, it ends with `failed` instead of a status code.
 | Field | What it holds |
 |---|---|
 | `client` | `laravel-http`, or the name you gave the Guzzle middleware. |
-| `app` | Your `app.name`. |
-| `environment` | Your `app.env`. |
-| `hostname` | The server's hostname. |
 | `outcome` | `success`, `http_error` (status 400 or above) or `connection_failed`. |
 | `trace_id` | An ID shared by every call in the same request, job or command. |
 | `origin` | Where the call came from: `type` (`http`, `job` or `console`) and `name` (route name, job class or command). |
@@ -345,6 +569,9 @@ If there was no response, it ends with `failed` instead of a status code.
 | `request` | `method`, `url`, `host`, `path`, `headers`, `body` and `body_bytes`. |
 | `response` | `status`, `headers`, `body` and `body_bytes`. Empty if there was no response. |
 | `error` | The error message for failed calls, with any URLs in it redacted. |
+
+The record also has the fields every record has, such as `app`, `environment`, `hostname` and `channel`.
+See [What a record looks like](#what-a-record-looks-like).
 
 The log level is:
 

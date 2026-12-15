@@ -15,13 +15,19 @@ use Illuminate\Queue\Jobs\SyncJob;
 use Monolog\Handler\BufferHandler;
 use GuzzleHttp\Handler\MockHandler;
 use Illuminate\Support\Facades\Log;
+use Monolog\Processor\TagProcessor;
+use Monolog\Formatter\JsonFormatter;
+use Monolog\Formatter\LineFormatter;
 use Illuminate\Queue\Events\JobFailed;
+use Monolog\Processor\ProcessIdProcessor;
 use GuzzleHttp\Exception\ConnectException;
 use Illuminate\Queue\Events\JobExceptionOccurred;
 use Motomedialab\OpenObserveLogger\Logging\BufferRegistry;
 use Motomedialab\OpenObserveLogger\Logging\EmergencyReporter;
 use Motomedialab\OpenObserveLogger\Logging\OpenObserveHandler;
+use Motomedialab\OpenObserveLogger\Logging\OpenObserveFormatter;
 use Motomedialab\OpenObserveLogger\Tests\Fixtures\LogToOpenObserve;
+use Motomedialab\OpenObserveLogger\Tests\Fixtures\UseLineFormatter;
 use Motomedialab\OpenObserveLogger\OpenObserveLoggerServiceProvider;
 
 function bindOpenObserveClient(array $responses, array &$history): void
@@ -219,21 +225,276 @@ it('flushes buffers when a job throws or fails', function (string $event): void 
     expect($history)->toHaveCount(1);
 })->with([JobExceptionOccurred::class, JobFailed::class]);
 
-it('falls back to the package buffer limit when a channel sets one below 1', function (): void {
+it('treats a channel buffer limit of 0 or below as unlimited', function (int $limit): void {
     $history = [];
-    bindOpenObserveClient([new Response(200), new Response(200)], $history);
+    bindOpenObserveClient([new Response(200)], $history);
     config([
         'openobserve-logger.url' => 'https://o2.example.test',
         'openobserve-logger.buffer_limit' => 2,
-        'logging.channels.unbounded' => ['driver' => 'openobserve', 'buffer_limit' => 0],
+        'logging.channels.unbounded' => ['driver' => 'openobserve', 'buffer_limit' => $limit],
     ]);
 
     Log::channel('unbounded')->info('a');
     Log::channel('unbounded')->info('b');
     Log::channel('unbounded')->info('c');
+    expect($history)->toBeEmpty();
+
+    Log::channel('unbounded')->getLogger()->close();
 
     expect($history)->toHaveCount(1)
-        ->and(json_decode((string) $history[0]['request']->getBody(), true))->toHaveCount(2);
+        ->and(ingestedDocuments($history))->toHaveCount(3);
+})->with([0, -5]);
+
+it('falls back to the package buffer limit when a channel does not set one', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200), new Response(200)], $history);
+    config([
+        'openobserve-logger.url' => 'https://o2.example.test',
+        'openobserve-logger.buffer_limit' => 2,
+        'logging.channels.inherits' => ['driver' => 'openobserve', 'buffer_limit' => null],
+    ]);
+
+    Log::channel('inherits')->info('a');
+    Log::channel('inherits')->info('b');
+    Log::channel('inherits')->info('c');
+
+    expect($history)->toHaveCount(1)
+        ->and(ingestedDocuments($history))->toHaveCount(2);
+});
+
+it('reads the package settings from the environment', function (string $variable, string $value, string $key, mixed $expected): void {
+    putenv("$variable=$value");
+
+    try {
+        $config = require __DIR__ . '/../../config/openobserve-logger.php';
+    } finally {
+        putenv($variable);
+    }
+
+    expect($config[$key])->toBe($expected);
+})->with([
+    ['OPENOBSERVE_TIMEOUT', '5', 'timeout', 5.0],
+    ['OPENOBSERVE_CONNECT_TIMEOUT', '1.5', 'connect_timeout', 1.5],
+    ['OPENOBSERVE_BUFFER_LIMIT', '200', 'buffer_limit', 200],
+    ['OPENOBSERVE_LEVEL', 'warning', 'level', 'warning'],
+    ['OPENOBSERVE_FAILURE_COOLDOWN', '60', 'failure_cooldown', 60],
+    ['OPENOBSERVE_CONTEXT_KEY', 'context', 'context_key', 'context'],
+]);
+
+it('keeps the shared http client free of request options', function (): void {
+    $client = app('openobserve-logger.client');
+
+    expect($client->getConfig('http_errors'))->toBeFalse()
+        ->and($client->getConfig('timeout'))->toBeNull()
+        ->and($client->getConfig('connect_timeout'))->toBeNull();
+});
+
+it('sends the package request options with every ingest', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200)], $history);
+    config([
+        'openobserve-logger.url' => 'https://o2.example.test',
+        'openobserve-logger.timeout' => 3,
+        'openobserve-logger.connect_timeout' => 0.25,
+        'openobserve-logger.headers' => ['CF-Access-Client-Id' => 'abc'],
+        'openobserve-logger.guzzle' => ['verify' => false],
+    ]);
+
+    Log::channel('openobserve')->info('x');
+    Log::channel('openobserve')->getLogger()->close();
+
+    expect($history[0]['options'])->toMatchArray(['timeout' => 3.0, 'connect_timeout' => 0.25, 'verify' => false])
+        ->and($history[0]['request']->getHeaderLine('CF-Access-Client-Id'))->toBe('abc')
+        ->and($history[0]['request']->getHeaderLine('Content-Type'))->toBe('application/json');
+});
+
+it('lets a channel override the request options', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200)], $history);
+    config([
+        'openobserve-logger.url' => 'https://o2.example.test',
+        'openobserve-logger.headers' => ['CF-Access-Client-Id' => 'abc', 'CF-Access-Client-Secret' => 'shared'],
+        'openobserve-logger.guzzle' => ['verify' => false, 'proxy' => 'http://proxy.example.test'],
+        'logging.channels.remote' => [
+            'driver' => 'openobserve',
+            'timeout' => 10,
+            'connect_timeout' => 2,
+            'headers' => ['CF-Access-Client-Secret' => 'remote'],
+            'guzzle' => ['verify' => true],
+        ],
+    ]);
+
+    Log::channel('remote')->info('x');
+    Log::channel('remote')->getLogger()->close();
+
+    expect($history[0]['options'])->toMatchArray(['timeout' => 10.0, 'connect_timeout' => 2.0, 'verify' => true, 'proxy' => 'http://proxy.example.test'])
+        ->and($history[0]['request']->getHeaderLine('CF-Access-Client-Id'))->toBe('abc')
+        ->and($history[0]['request']->getHeaderLine('CF-Access-Client-Secret'))->toBe('remote');
+});
+
+it('always sends a json content type', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200)], $history);
+    config([
+        'openobserve-logger.url' => 'https://o2.example.test',
+        'openobserve-logger.headers' => ['content-type' => 'text/plain', 'Content-Type' => 'text/plain'],
+    ]);
+
+    Log::channel('openobserve')->info('x');
+    Log::channel('openobserve')->getLogger()->close();
+
+    expect($history[0]['request']->getHeader('Content-Type'))->toBe(['application/json']);
+});
+
+it('adds the app, environment, hostname and channel to every record', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200)], $history);
+    config(['openobserve-logger.url' => 'https://o2.example.test', 'app.name' => 'Shop', 'app.env' => 'staging']);
+
+    Log::channel('openobserve')->info('x');
+    Log::channel('openobserve')->getLogger()->close();
+
+    expect(ingestedDocuments($history)[0])->toMatchArray([
+        'app' => 'Shop',
+        'environment' => 'staging',
+        'hostname' => gethostname(),
+        'channel' => 'default',
+    ]);
+});
+
+it('adds the package and channel fields, with the channel and then the context winning', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200)], $history);
+    config([
+        'openobserve-logger.url' => 'https://o2.example.test',
+        'openobserve-logger.fields' => ['team' => 'web', 'region' => 'eu', 'app' => 'renamed'],
+        'logging.channels.payments' => ['driver' => 'openobserve', 'fields' => ['team' => 'payments', 'tier' => 1]],
+    ]);
+
+    Log::channel('payments')->info('x', ['tier' => 2]);
+    Log::channel('payments')->getLogger()->close();
+
+    expect(ingestedDocuments($history)[0])->toMatchArray(['app' => 'renamed', 'team' => 'payments', 'region' => 'eu', 'tier' => 2]);
+});
+
+it('nests the context under the configured context key', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200), new Response(200)], $history);
+    config([
+        'openobserve-logger.url' => 'https://o2.example.test',
+        'openobserve-logger.context_key' => 'context',
+        'logging.channels.flat' => ['driver' => 'openobserve', 'context_key' => ''],
+    ]);
+
+    Log::channel('openobserve')->info('x', ['order_id' => 5]);
+    Log::channel('openobserve')->getLogger()->close();
+    Log::channel('flat')->info('y', ['order_id' => 6]);
+    Log::channel('flat')->getLogger()->close();
+
+    expect(ingestedDocuments($history)[0])->toHaveKey('context', ['order_id' => 5])->not->toHaveKey('order_id')
+        ->and(ingestedDocuments($history, 1)[0])->toHaveKey('order_id', 6);
+});
+
+it('uses the channel name option as the monolog channel', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200)], $history);
+    config([
+        'openobserve-logger.url' => 'https://o2.example.test',
+        'logging.channels.audit' => ['driver' => 'openobserve', 'name' => 'audit-trail'],
+    ]);
+
+    Log::channel('audit')->info('x');
+    Log::channel('audit')->getLogger()->close();
+
+    expect(Log::channel('audit')->getLogger()->getName())->toBe('audit-trail')
+        ->and(ingestedDocuments($history)[0]['channel'])->toBe('audit-trail');
+});
+
+it('applies a configured formatter and keeps the document fields around its output', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200)], $history);
+    config([
+        'openobserve-logger.url' => 'https://o2.example.test',
+        'logging.channels.lines' => [
+            'driver' => 'openobserve',
+            'formatter' => LineFormatter::class,
+            'formatter_with' => ['format' => '%level_name%: %message%'],
+        ],
+    ]);
+
+    Log::channel('lines')->warning('x', ['order_id' => 5]);
+    Log::channel('lines')->getLogger()->close();
+
+    expect(ingestedDocuments($history)[0])->toMatchArray(['message' => 'WARNING: x', 'level' => 'WARNING', 'order_id' => 5, 'app' => config('app.name')]);
+});
+
+it('sends a formatter output that is a json object as it is', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200)], $history);
+    config([
+        'openobserve-logger.url' => 'https://o2.example.test',
+        'logging.channels.json' => ['driver' => 'openobserve', 'formatter' => JsonFormatter::class],
+    ]);
+
+    Log::channel('json')->info('x', ['order_id' => 5]);
+    Log::channel('json')->getLogger()->close();
+
+    expect(ingestedDocuments($history)[0])->toMatchArray(['message' => 'x', 'level_name' => 'INFO', 'context' => ['order_id' => 5]])
+        ->and(ingestedDocuments($history)[0])->not->toHaveKey('_timestamp');
+});
+
+it('keeps the package formatter when the formatter option is default', function (): void {
+    config([
+        'openobserve-logger.url' => 'https://o2.example.test',
+        'logging.channels.plain' => ['driver' => 'openobserve', 'formatter' => 'default'],
+    ]);
+
+    expect(Log::channel('plain')->getLogger()->getHandlers()[0]->getFormatter())->toBeInstanceOf(OpenObserveFormatter::class);
+});
+
+it('applies a formatter set by a tap', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200)], $history);
+    config([
+        'openobserve-logger.url' => 'https://o2.example.test',
+        'logging.channels.tapped' => ['driver' => 'openobserve', 'tap' => [UseLineFormatter::class]],
+    ]);
+
+    Log::channel('tapped')->info('x');
+    Log::channel('tapped')->getLogger()->close();
+
+    expect(ingestedDocuments($history)[0]['message'])->toBe('x via tap');
+});
+
+it('pushes the configured processors onto the logger', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200)], $history);
+    config([
+        'openobserve-logger.url' => 'https://o2.example.test',
+        'logging.channels.processed' => [
+            'driver' => 'openobserve',
+            'processors' => [
+                ProcessIdProcessor::class,
+                ['processor' => TagProcessor::class, 'with' => ['tags' => ['checkout']]],
+            ],
+        ],
+    ]);
+
+    Log::channel('processed')->info('x');
+    Log::channel('processed')->getLogger()->close();
+
+    expect(ingestedDocuments($history)[0]['extra'])->toMatchArray(['process_id' => getmypid(), 'tags' => ['checkout']]);
+});
+
+it('runs handler processors on a batch', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200)], $history);
+    $handler = new OpenObserveHandler(app('openobserve-logger.client'), 'https://o2.example.test/api/default/default/_json', '', '', app(EmergencyReporter::class));
+    $handler->pushProcessor(fn (LogRecord $record): LogRecord => $record->with(extra: ['processed' => true]));
+
+    $handler->handleBatch([new LogRecord(new DateTimeImmutable(), 'test', Level::Info, 'x')]);
+
+    expect(ingestedDocuments($history)[0]['extra'])->toBe(['processed' => true]);
 });
 
 it('keeps the default channel config serialisable', function (): void {

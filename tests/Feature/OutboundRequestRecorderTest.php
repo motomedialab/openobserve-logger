@@ -61,8 +61,7 @@ it('logs a successful call at info with redacted request and response', function
         ->and(json_decode($record->context['response']['body'], true))->toBe(['id' => 1, 'access_token' => '[REDACTED]'])
         ->and($record->context['duration_ms'])->toBe(123.4)
         ->and($record->context['error'])->toBeNull()
-        ->and($record->context['app'])->toBe(config('app.name'))
-        ->and($record->context)->not->toHaveKeys(['level', 'message', '_timestamp']);
+        ->and($record->context)->not->toHaveKeys(['level', 'message', '_timestamp', 'app', 'environment', 'hostname']);
 });
 
 it('logs 4xx at warning and 5xx at error', function (): void {

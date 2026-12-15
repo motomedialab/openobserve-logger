@@ -37,11 +37,7 @@ final class OpenObserveLoggerServiceProvider extends ServiceProvider
             config()->set('logging.channels.openobserve', ['driver' => 'openobserve']);
         }
 
-        $this->app->singleton('openobserve-logger.client', fn (): Client => new Client([
-            'timeout' => config('openobserve-logger.timeout'),
-            'connect_timeout' => config('openobserve-logger.connect_timeout'),
-            'http_errors' => false,
-        ]));
+        $this->app->singleton('openobserve-logger.client', fn (): Client => new Client(['http_errors' => false]));
 
         $this->app->singleton(EmergencyReporter::class);
         $this->app->singleton(BufferRegistry::class);
