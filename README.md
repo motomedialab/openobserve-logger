@@ -185,7 +185,7 @@ The defaults are:
 | `query`   | `api_secret`, `access_token`, `key`, `api_key`, `apikey`, `token`, `client_secret`, `password`                                                     |
 | `body`    | `password`, `client_secret`, `access_token`, `refresh_token`, `id_token`, `api_key`, `apikey`, `secret`, `token`, `client_assertion`               |
 
-To change them, publish the config and edit `http.redact`. Your list replaces the default for that key, so copy the defaults you still want. Write entries in lower case. A list you leave out keeps the package default.
+To change them, publish the config and edit `http.redact`. Your list replaces the default for that key, so copy the defaults you still want. Entries are matched case-insensitively. A list you leave out keeps the package default.
 
 ```php
 // config/openobserve-logger.php

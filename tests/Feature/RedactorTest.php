@@ -50,3 +50,17 @@ it('keeps json shape when redacting', function (): void {
     expect(resolve(Redactor::class)->body('{"a":{},"b":1.0,"token":"x"}', 'application/json'))
         ->toBe('{"a":{},"b":1.0,"token":"[REDACTED]"}');
 });
+
+it('matches configured redaction entries case-insensitively', function (): void {
+    config()->set('openobserve-logger.http.redact', [
+        'headers' => ['X-My-Token'],
+        'query' => ['Session_Id'],
+        'body' => ['Card_Number'],
+    ]);
+
+    $redactor = resolve(Redactor::class);
+
+    expect($redactor->headers(['x-my-token' => ['a']]))->toBe(['x-my-token' => ['[REDACTED]']])
+        ->and($redactor->uri('https://api.example.test/x?session_id=abc'))->toBe('https://api.example.test/x?session_id=%5BREDACTED%5D')
+        ->and(json_decode($redactor->body('{"card_number":"4242"}', 'application/json'), true))->toBe(['card_number' => '[REDACTED]']);
+});

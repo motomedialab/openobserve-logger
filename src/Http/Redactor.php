@@ -116,6 +116,8 @@ final readonly class Redactor
 
     private function isListed(string $key, string $list): bool
     {
-        return in_array(strtolower($key), $this->config->get("openobserve-logger.http.redact.{$list}"), true);
+        $entries = array_map(strtolower(...), array_map(strval(...), (array) $this->config->get("openobserve-logger.http.redact.{$list}")));
+
+        return in_array(strtolower($key), $entries, true);
     }
 }
