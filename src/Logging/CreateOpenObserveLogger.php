@@ -14,8 +14,11 @@ final class CreateOpenObserveLogger
 {
     private const CHANNEL_KEYS = ['url', 'organisation', 'stream', 'username', 'password', 'buffer_limit', 'level', 'failure_cooldown'];
 
-    public function __construct(private readonly BufferRegistry $buffers, private readonly ClientInterface $client)
-    {
+    public function __construct(
+        private readonly BufferRegistry $buffers,
+        private readonly ClientInterface $client,
+        private readonly EmergencyReporter $reporter,
+    ) {
         //
     }
 
@@ -65,6 +68,7 @@ final class CreateOpenObserveLogger
             $endpoint,
             (string) ($config['username'] ?? ''),
             (string) ($config['password'] ?? ''),
+            $this->reporter,
             $level,
             max(0, (int) ($config['failure_cooldown'] ?? 30)),
         );

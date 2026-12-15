@@ -11,7 +11,7 @@ A buffered Laravel log driver for [OpenObserve](https://openobserve.ai), with op
 
 - Adds an `openobserve` log driver and a ready-made `openobserve` channel.
 - Buffers log records and sends them to OpenObserve in batches, so a request makes one ingest call, not one per line.
-- Never throws. If OpenObserve is down or slow, the failure goes to PHP's `error_log` and your app carries on.
+- Never throws. If OpenObserve is down or slow, the failure goes to Laravel's emergency log (`logging.channels.emergency.path`, which is `storage/logs/laravel.log` unless you set it) and your app carries on.
 - Can record every outbound API call made through Laravel's HTTP client or a Guzzle-based SDK as structured, redacted log records. This is off by default.
 
 ## Installation
@@ -76,7 +76,7 @@ Log::channel('openobserve')->warning('Payment retry scheduled', ['order_id' => 1
 
 Context keys become top-level fields in OpenObserve. Each record also has `_timestamp`, `level`, `message` and `extra`. These four always hold the record's own values, so a context key with the same name is ignored.
 
-Context values are normalised the way Monolog's own formatters do it. An exception becomes its `class`, `message`, `code`, `file` and `trace`, dates become strings and resources become a short description. If one record still cannot be encoded, it is skipped and noted in `error_log`, and the rest of the batch is sent.
+Context values are normalised the way Monolog's own formatters do it. An exception becomes its `class`, `message`, `code`, `file` and `trace`, dates become strings and resources become a short description. If one record still cannot be encoded, it is skipped and noted in Laravel's emergency log (`logging.channels.emergency.path`, which is `storage/logs/laravel.log` unless you set it), and the rest of the batch is sent.
 
 To send your normal application logs there, add it to your stack in `.env`:
 
@@ -121,9 +121,11 @@ app(BufferRegistry::class)->flush();
 
 ### When OpenObserve is unreachable
 
-Failures never throw. A failed ingest, whether a connection error or a non-2xx response, is written to `error_log` and the records are dropped.
+Failures never throw. A failed ingest, whether a connection error or a non-2xx response, is written to Laravel's emergency log (`logging.channels.emergency.path`, which is `storage/logs/laravel.log` unless you set it) and the records are dropped. A failed buffer flush is reported there too.
 
-After a failure the channel stops sending for `failure_cooldown` seconds (30 by default) within that PHP process. Batches flushed in that window are dropped without a request, so a slow or down OpenObserve does not add a timeout to every request or job. The failure is written to `error_log` once per window, not once per batch. The short `connect_timeout` keeps the first failed attempt cheap.
+On Kubernetes or Docker you may want `'emergency' => ['path' => 'php://stderr']` in `config/logging.php` so these messages show in your container logs.
+
+After a failure the channel stops sending for `failure_cooldown` seconds (30 by default) within that PHP process. Batches flushed in that window are dropped without a request, so a slow or down OpenObserve does not add a timeout to every request or job. The failure is reported once per window, not once per batch. The short `connect_timeout` keeps the first failed attempt cheap.
 
 ## Recording outbound HTTP calls
 

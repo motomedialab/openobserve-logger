@@ -5,18 +5,21 @@ declare(strict_types=1);
 use Monolog\Level;
 use GuzzleHttp\Client;
 use Monolog\LogRecord;
+use JMac\Testing\Double;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
 use Monolog\Handler\NullHandler;
 use Illuminate\Queue\Jobs\SyncJob;
+use Monolog\Handler\BufferHandler;
 use GuzzleHttp\Handler\MockHandler;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Queue\Events\JobFailed;
 use GuzzleHttp\Exception\ConnectException;
 use Illuminate\Queue\Events\JobExceptionOccurred;
 use Motomedialab\OpenObserveLogger\Logging\BufferRegistry;
+use Motomedialab\OpenObserveLogger\Logging\EmergencyReporter;
 use Motomedialab\OpenObserveLogger\Logging\OpenObserveHandler;
 use Motomedialab\OpenObserveLogger\Tests\Fixtures\LogToOpenObserve;
 use Motomedialab\OpenObserveLogger\OpenObserveLoggerServiceProvider;
@@ -31,16 +34,15 @@ function bindOpenObserveClient(array $responses, array &$history): void
 
 function captureErrorLog(Closure $callback): string
 {
-    $errorLog = tempnam(sys_get_temp_dir(), 'o2');
-    $previous = ini_set('error_log', $errorLog);
+    $emergencyLog = tempnam(sys_get_temp_dir(), 'o2');
+    config(['logging.channels.emergency.path' => $emergencyLog]);
 
     try {
         $callback();
 
-        return (string) file_get_contents($errorLog);
+        return (string) file_get_contents($emergencyLog);
     } finally {
-        ini_set('error_log', $previous === false ? '' : $previous);
-        unlink($errorLog);
+        unlink($emergencyLog);
     }
 }
 
@@ -75,37 +77,29 @@ it('swallows ingest failures', function (): void {
     $history = [];
     bindOpenObserveClient([new ConnectException('down', new Request('POST', '/'))], $history);
     config(['openobserve-logger.url' => 'https://o2.example.test']);
-    $errorLog = tempnam(sys_get_temp_dir(), 'o2');
-    $previous = ini_set('error_log', $errorLog);
 
-    Log::channel('openobserve')->info('x');
+    $emergencyLog = captureErrorLog(function (): void {
+        Log::channel('openobserve')->info('x');
 
-    try {
-        expect(fn () => Log::channel('openobserve')->getLogger()->close())->not->toThrow(Throwable::class)
-            ->and(file_get_contents($errorLog))->toContain('OpenObserve ingest failed');
-    } finally {
-        ini_set('error_log', $previous === false ? '' : $previous);
-        unlink($errorLog);
-    }
+        expect(fn () => Log::channel('openobserve')->getLogger()->close())->not->toThrow(Throwable::class);
+    });
+
+    expect($emergencyLog)->toContain('OpenObserve ingest failed');
 });
 
 it('treats non-2xx responses as failures without throwing', function (): void {
     $history = [];
     bindOpenObserveClient([new Response(500)], $history);
     config(['openobserve-logger.url' => 'https://o2.example.test']);
-    $errorLog = tempnam(sys_get_temp_dir(), 'o2');
-    $previous = ini_set('error_log', $errorLog);
 
-    Log::channel('openobserve')->info('x');
+    $emergencyLog = captureErrorLog(function (): void {
+        Log::channel('openobserve')->info('x');
 
-    try {
-        expect(fn () => Log::channel('openobserve')->getLogger()->close())->not->toThrow(Throwable::class)
-            ->and($history)->toHaveCount(1)
-            ->and(file_get_contents($errorLog))->toContain('OpenObserve ingest failed');
-    } finally {
-        ini_set('error_log', $previous === false ? '' : $previous);
-        unlink($errorLog);
-    }
+        expect(fn () => Log::channel('openobserve')->getLogger()->close())->not->toThrow(Throwable::class);
+    });
+
+    expect($history)->toHaveCount(1)
+        ->and($emergencyLog)->toContain('OpenObserve ingest failed');
 });
 
 it('sends records containing invalid utf-8', function (): void {
@@ -314,7 +308,7 @@ it('drops records below the channel level', function (): void {
 it('drops records below the handler level in a batch', function (): void {
     $history = [];
     bindOpenObserveClient([new Response(200)], $history);
-    $handler = new OpenObserveHandler(app('openobserve-logger.client'), 'https://o2.example.test/api/default/default/_json', '', '', level: Level::Error);
+    $handler = new OpenObserveHandler(app('openobserve-logger.client'), 'https://o2.example.test/api/default/default/_json', '', '', app(EmergencyReporter::class), level: Level::Error);
 
     $handler->handleBatch([
         new LogRecord(new DateTimeImmutable(), 'test', Level::Info, 'quiet'),
@@ -327,7 +321,7 @@ it('drops records below the handler level in a batch', function (): void {
 it('sends nothing when every record in a batch is below the handler level', function (): void {
     $history = [];
     bindOpenObserveClient([new Response(200)], $history);
-    $handler = new OpenObserveHandler(app('openobserve-logger.client'), 'https://o2.example.test/api/default/default/_json', '', '', level: Level::Error);
+    $handler = new OpenObserveHandler(app('openobserve-logger.client'), 'https://o2.example.test/api/default/default/_json', '', '', app(EmergencyReporter::class), level: Level::Error);
 
     $handler->handleBatch([new LogRecord(new DateTimeImmutable(), 'test', Level::Info, 'quiet')]);
 
@@ -371,7 +365,7 @@ it('pauses sends after a failure until the cooldown passes', function (mixed $fa
 
     expect($history)->toHaveCount(2)
         ->and(array_column(ingestedDocuments($history, 1), 'message'))->toBe(['sent'])
-        ->and(substr_count($errorLog, 'OpenObserve'))->toBe(1);
+        ->and(substr_count($errorLog, 'OpenObserve ingest failed'))->toBe(1);
 })->with([
     'connection error' => fn () => new ConnectException('down', new Request('POST', '/')),
     'server error' => fn () => new Response(500),
@@ -394,3 +388,30 @@ it('lets a channel override the failure cooldown', function (): void {
 
     expect($history)->toHaveCount(2);
 });
+
+it('reports a buffer flush failure to the emergency log', function (): void {
+    $buffer = Double::for(BufferHandler::class);
+    $buffer->allows('flush')->throws(new RuntimeException('flush boom'));
+    $registry = app(BufferRegistry::class);
+    $registry->track($buffer);
+
+    $emergencyLog = captureErrorLog(fn () => expect(fn () => $registry->flush())->not->toThrow(Throwable::class));
+
+    expect($emergencyLog)->toContain('OpenObserve buffer flush failed: flush boom');
+});
+
+it('does not throw when the emergency path cannot be written', function (string $path): void {
+    config(['logging.channels.emergency.path' => $path]);
+    $previous = ini_set('error_log', $fallback = tempnam(sys_get_temp_dir(), 'o2'));
+
+    try {
+        expect(fn () => app(EmergencyReporter::class)->report('something failed', new RuntimeException('boom')))->not->toThrow(Throwable::class)
+            ->and(file_get_contents($fallback))->toContain('something failed');
+    } finally {
+        ini_set('error_log', $previous === false ? '' : $previous);
+        unlink($fallback);
+    }
+})->with([
+    'a directory' => fn () => sys_get_temp_dir(),
+    'a missing directory' => '/nonexistent/dir/file.log',
+]);

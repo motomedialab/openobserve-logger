@@ -20,6 +20,7 @@ use Illuminate\Http\Client\Events\ConnectionFailed;
 use Illuminate\Http\Client\Events\ResponseReceived;
 use Motomedialab\OpenObserveLogger\Http\BodyReader;
 use Motomedialab\OpenObserveLogger\Logging\BufferRegistry;
+use Motomedialab\OpenObserveLogger\Logging\EmergencyReporter;
 use Motomedialab\OpenObserveLogger\Http\OutboundRequestRecorder;
 use Motomedialab\OpenObserveLogger\Logging\CreateOpenObserveLogger;
 use Motomedialab\OpenObserveLogger\Http\Listeners\RecordLaravelHttpCall;
@@ -42,11 +43,13 @@ final class OpenObserveLoggerServiceProvider extends ServiceProvider
             'http_errors' => false,
         ]));
 
+        $this->app->singleton(EmergencyReporter::class);
         $this->app->singleton(BufferRegistry::class);
 
         $this->app->bind(CreateOpenObserveLogger::class, fn (Application $app): CreateOpenObserveLogger => new CreateOpenObserveLogger(
             $app->make(BufferRegistry::class),
             $app->make('openobserve-logger.client'),
+            $app->make(EmergencyReporter::class),
         ));
 
         $this->app->singleton(OutboundRequestRecorder::class, fn (Application $app): OutboundRequestRecorder => new OutboundRequestRecorder(

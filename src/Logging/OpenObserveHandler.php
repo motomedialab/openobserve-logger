@@ -25,6 +25,7 @@ final class OpenObserveHandler extends AbstractProcessingHandler
         private readonly string $endpoint,
         private readonly string $username,
         private readonly string $password,
+        private readonly EmergencyReporter $reporter,
         Level|int|string $level = Level::Debug,
         private readonly int $failureCooldown = 30,
     ) {
@@ -81,7 +82,7 @@ final class OpenObserveHandler extends AbstractProcessingHandler
         } catch (Throwable $throwable) {
             $this->pausedUntil = $this->now() + $this->failureCooldown;
 
-            error_log(sprintf('OpenObserve ingest failed: %s. Skipping sends for %d seconds.', $throwable->getMessage(), $this->failureCooldown));
+            $this->reporter->report(sprintf('OpenObserve ingest failed: %s. Skipping sends for %d seconds.', $throwable->getMessage(), $this->failureCooldown), $throwable);
         }
     }
 
@@ -100,7 +101,7 @@ final class OpenObserveHandler extends AbstractProcessingHandler
         try {
             return json_encode($this->toDocument($record), JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR);
         } catch (Throwable $throwable) {
-            error_log('OpenObserve skipped a log record: ' . $throwable->getMessage());
+            $this->reporter->report('OpenObserve skipped a log record: ' . $throwable->getMessage(), $throwable);
 
             return null;
         }

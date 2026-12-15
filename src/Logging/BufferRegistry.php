@@ -14,6 +14,11 @@ final class BufferRegistry
      */
     private array $handlers = [];
 
+    public function __construct(private readonly EmergencyReporter $reporter)
+    {
+        //
+    }
+
     public function track(BufferHandler $handler): void
     {
         $this->handlers[] = $handler;
@@ -25,7 +30,7 @@ final class BufferRegistry
             try {
                 $handler->flush();
             } catch (Throwable $throwable) {
-                error_log('OpenObserve buffer flush failed: ' . $throwable->getMessage());
+                $this->reporter->report('OpenObserve buffer flush failed: ' . $throwable->getMessage(), $throwable);
             }
         }
     }
