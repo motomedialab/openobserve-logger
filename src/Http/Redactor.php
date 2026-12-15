@@ -1,0 +1,121 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Motomedialab\OpenObserveLogger\Http;
+
+use stdClass;
+use JsonException;
+use Psr\Http\Message\UriInterface;
+use Illuminate\Contracts\Config\Repository;
+
+final readonly class Redactor
+{
+    private const MASK = '[REDACTED]';
+
+    public function __construct(private Repository $config)
+    {
+    }
+
+    /**
+     * @param  array<string, list<string>>  $headers
+     * @return array<string, list<string>>
+     */
+    public function headers(array $headers): array
+    {
+        $redacted = [];
+
+        foreach ($headers as $name => $values) {
+            $redacted[$name] = $this->isListed((string) $name, 'headers') ? [self::MASK] : $values;
+        }
+
+        return $redacted;
+    }
+
+    public function uri(UriInterface|string $uri): string
+    {
+        $uri = (string) $uri;
+        $parts = parse_url($uri);
+
+        if ($parts === false) {
+            return $uri;
+        }
+
+        $scheme = isset($parts['scheme']) ? $parts['scheme'] . '://' : '';
+        $port = isset($parts['port']) ? ':' . $parts['port'] : '';
+        $query = isset($parts['query']) ? '?' . $this->encodedPairs($parts['query'], 'query') : '';
+        $fragment = isset($parts['fragment']) ? '#' . $parts['fragment'] : '';
+
+        return $scheme . ($parts['host'] ?? '') . $port . ($parts['path'] ?? '') . $query . $fragment;
+    }
+
+    public function body(string $body, string $contentType): string
+    {
+        $type = strtolower(trim(explode(';', $contentType)[0]));
+
+        if ($type === 'application/json' || str_ends_with($type, '+json')) {
+            return $this->json($body);
+        }
+
+        if ($type === 'application/x-www-form-urlencoded') {
+            return $this->encodedPairs($body, 'body');
+        }
+
+        return $body;
+    }
+
+    private function json(string $body): string
+    {
+        try {
+            $decoded = json_decode($body, false, 512, JSON_THROW_ON_ERROR);
+
+            return json_encode($this->redactStructure($decoded), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION);
+        } catch (JsonException) {
+            return $body;
+        }
+    }
+
+    private function redactStructure(mixed $value): mixed
+    {
+        if ($value instanceof stdClass) {
+            foreach (get_object_vars($value) as $key => $item) {
+                $value->{$key} = $this->isListed((string) $key, 'body') ? self::MASK : $this->redactStructure($item);
+            }
+
+            return $value;
+        }
+
+        if (is_array($value)) {
+            return array_map($this->redactStructure(...), $value);
+        }
+
+        return $value;
+    }
+
+    private function encodedPairs(string $encoded, string $list): string
+    {
+        $pairs = [];
+
+        foreach (explode('&', $encoded) as $pair) {
+            [$key] = explode('=', $pair, 2);
+
+            $pairs[] = $this->isListed($this->lastSegment(urldecode($key)), $list) || $this->isListed(urldecode($key), $list)
+                ? $key . '=' . rawurlencode(self::MASK)
+                : $pair;
+        }
+
+        return implode('&', $pairs);
+    }
+
+    private function lastSegment(string $key): string
+    {
+        $key = preg_replace('/(\[])+$/', '', $key);
+
+        return preg_match('/\[([^\[\]]*)]$/', $key, $matches) === 1 ? $matches[1] : $key;
+    }
+
+    private function isListed(string $key, string $list): bool
+    {
+        return in_array(strtolower($key), $this->config->get("openobserve-logger.http.redact.{$list}", []), true);
+    }
+}

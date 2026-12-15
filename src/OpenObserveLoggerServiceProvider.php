@@ -8,11 +8,21 @@ use Override;
 use Monolog\Logger;
 use GuzzleHttp\Client;
 use Illuminate\Log\LogManager;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Context;
 use Illuminate\Support\ServiceProvider;
+use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Contracts\Foundation\Application;
+use Motomedialab\OpenObserveLogger\Http\Redactor;
+use Illuminate\Http\Client\Events\ConnectionFailed;
+use Illuminate\Http\Client\Events\ResponseReceived;
+use Motomedialab\OpenObserveLogger\Http\BodyReader;
 use Motomedialab\OpenObserveLogger\Logging\BufferRegistry;
+use Motomedialab\OpenObserveLogger\Http\OutboundRequestRecorder;
 use Motomedialab\OpenObserveLogger\Logging\CreateOpenObserveLogger;
+use Motomedialab\OpenObserveLogger\Http\Listeners\RecordLaravelHttpCall;
 
 final class OpenObserveLoggerServiceProvider extends ServiceProvider
 {
@@ -33,6 +43,12 @@ final class OpenObserveLoggerServiceProvider extends ServiceProvider
 
         $this->app->singleton(BufferRegistry::class);
 
+        $this->app->singleton(OutboundRequestRecorder::class, fn (): OutboundRequestRecorder => new OutboundRequestRecorder(
+            resolve(Redactor::class),
+            resolve(BodyReader::class),
+            Log::channel(config('openobserve-logger.http.channel', 'openobserve')),
+        ));
+
         $this->callAfterResolving('log', function (LogManager $log): void {
             $log->extend('openobserve', fn (Application $app, array $config): Logger => $app->make(CreateOpenObserveLogger::class)($config));
         });
@@ -44,9 +60,29 @@ final class OpenObserveLoggerServiceProvider extends ServiceProvider
 
         $this->app->terminating($this->flushBuffers(...));
 
-        Queue::after($this->flushBuffers(...));
-        Queue::exceptionOccurred($this->flushBuffers(...));
-        Queue::failing($this->flushBuffers(...));
+        Queue::after($this->finishJob(...));
+        Queue::exceptionOccurred($this->finishJob(...));
+        Queue::failing($this->finishJob(...));
+
+        if (config('openobserve-logger.http.enabled')) {
+            $this->captureHttpClient();
+        }
+    }
+
+    private function captureHttpClient(): void
+    {
+        Event::listen([ResponseReceived::class, ConnectionFailed::class], RecordLaravelHttpCall::class);
+
+        Queue::before(function (JobProcessing $event): void {
+            Context::addHidden('openobserve_job', $event->job->resolveName());
+        });
+    }
+
+    private function finishJob(): void
+    {
+        $this->flushBuffers();
+
+        Context::forgetHidden('openobserve_job');
     }
 
     private function flushBuffers(): void

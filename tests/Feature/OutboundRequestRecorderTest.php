@@ -1,0 +1,208 @@
+<?php
+
+declare(strict_types=1);
+
+use Monolog\Level;
+use Monolog\Logger;
+use JMac\Testing\Double;
+use GuzzleHttp\Psr7\Utils;
+use GuzzleHttp\Psr7\Request;
+use Psr\Log\LoggerInterface;
+use GuzzleHttp\Psr7\Response;
+use Monolog\Handler\TestHandler;
+use GuzzleHttp\Psr7\NoSeekStream;
+use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Facades\Context;
+use Illuminate\Http\Request as HttpRequest;
+use Illuminate\Http\Client\ConnectionException;
+use Motomedialab\OpenObserveLogger\Http\Redactor;
+use Motomedialab\OpenObserveLogger\Http\BodyReader;
+use Motomedialab\OpenObserveLogger\Http\OutboundRequestRecorder;
+
+beforeEach(function (): void {
+    config(['openobserve-logger.http.enabled' => true]);
+
+    $this->testHandler = new TestHandler();
+    $this->recorder = new OutboundRequestRecorder(resolve(Redactor::class), resolve(BodyReader::class), new Logger('outbound', [$this->testHandler]));
+});
+
+it('logs a successful call at info with redacted request and response', function (): void {
+    $this->recorder->record(
+        'laravel-http',
+        new Request('POST', 'https://api.example.test/v1/orders?key=abc', ['Authorization' => 'Bearer t', 'Content-Type' => 'application/json'], '{"email":"a@b.test","password":"p"}'),
+        new Response(201, ['Content-Type' => 'application/json'], '{"id":1,"access_token":"z"}'),
+        123.4,
+    );
+
+    $record = $this->testHandler->getRecords()[0];
+
+    expect($record->level)->toBe(Level::Info)
+        ->and($record->message)->toBe('POST api.example.test/v1/orders 201')
+        ->and($record->context['client'])->toBe('laravel-http')
+        ->and($record->context['outcome'])->toBe('success')
+        ->and($record->context['request']['url'])->toBe('https://api.example.test/v1/orders?key=%5BREDACTED%5D')
+        ->and($record->context['request']['host'])->toBe('api.example.test')
+        ->and($record->context['request']['path'])->toBe('/v1/orders')
+        ->and($record->context['request']['headers']['Authorization'])->toBe(['[REDACTED]'])
+        ->and(json_decode($record->context['request']['body'], true))->toBe(['email' => 'a@b.test', 'password' => '[REDACTED]'])
+        ->and($record->context['request']['body_bytes'])->toBe(35)
+        ->and($record->context['response']['status'])->toBe(201)
+        ->and(json_decode($record->context['response']['body'], true))->toBe(['id' => 1, 'access_token' => '[REDACTED]'])
+        ->and($record->context['duration_ms'])->toBe(123.4)
+        ->and($record->context['error'])->toBeNull()
+        ->and($record->context['app'])->toBe(config('app.name'))
+        ->and($record->context)->not->toHaveKeys(['level', 'message', '_timestamp']);
+});
+
+it('logs 4xx at warning and 5xx at error', function (): void {
+    $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/missing'), new Response(404), 10.0);
+    $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/broken'), new Response(503), 10.0);
+
+    [$clientError, $serverError] = $this->testHandler->getRecords();
+
+    expect($clientError->level)->toBe(Level::Warning)
+        ->and($clientError->context['outcome'])->toBe('http_error')
+        ->and($serverError->level)->toBe(Level::Error)
+        ->and($serverError->context['outcome'])->toBe('http_error');
+});
+
+it('logs connection failures at error with no response', function (): void {
+    $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/slow'), null, null, new ConnectionException('timed out'));
+
+    $record = $this->testHandler->getRecords()[0];
+
+    expect($record->level)->toBe(Level::Error)
+        ->and($record->message)->toBe('GET api.example.test/slow failed')
+        ->and($record->context['outcome'])->toBe('connection_failed')
+        ->and($record->context['response'])->toBeNull()
+        ->and($record->context['error'])->toBe('timed out');
+});
+
+it('does nothing when disabled', function (): void {
+    config(['openobserve-logger.http.enabled' => false]);
+
+    $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/ping'), new Response(200), 1.0);
+
+    expect($this->testHandler->getRecords())->toBeEmpty();
+});
+
+it('never throws when the logger throws', function (): void {
+    $logger = Double::for(LoggerInterface::class);
+    $logger->allows('log')->throws(new RuntimeException('logger down'));
+    $recorder = new OutboundRequestRecorder(resolve(Redactor::class), resolve(BodyReader::class), $logger);
+
+    expect(fn () => $recorder->record('laravel-http', new Request('GET', 'https://api.example.test/ping'), new Response(200), 1.0))
+        ->not->toThrow(Throwable::class);
+});
+
+it('records a placeholder for binary bodies without reading them', function (): void {
+    $body = Utils::streamFor(str_repeat("\xFF", 100));
+    $body->seek(10);
+
+    $this->recorder->record('laravel-http', new Request('GET', 'https://cdn.example.test/image.jpg'), new Response(200, ['Content-Type' => 'image/jpeg'], $body), 1.0);
+
+    expect($this->testHandler->getRecords()[0]->context['response']['body'])->toBe('[binary image/jpeg]')
+        ->and($this->testHandler->getRecords()[0]->context['response']['body_bytes'])->toBe(100)
+        ->and($body->tell())->toBe(10);
+});
+
+it('does not consume a non-seekable body', function (): void {
+    $inner = Utils::streamFor('{"streamed":true}');
+    $body = new NoSeekStream($inner);
+
+    $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/stream'), new Response(200, ['Content-Type' => 'application/json'], $body), 1.0);
+
+    expect($this->testHandler->getRecords()[0]->context['response']['body'])->toBe('[stream not captured]')
+        ->and($inner->tell())->toBe(0)
+        ->and($body->getContents())->toBe('{"streamed":true}');
+});
+
+it('rewinds a consumed body and restores its position', function (): void {
+    $body = Utils::streamFor('{"a":1}');
+    $body->getContents();
+
+    $this->recorder->record('laravel-http', new Request('POST', 'https://api.example.test/a', ['Content-Type' => 'application/json'], $body), new Response(204), 1.0);
+
+    expect($this->testHandler->getRecords()[0]->context['request']['body'])->toBe('{"a":1}')
+        ->and($body->tell())->toBe(7);
+});
+
+it('records a placeholder for bodies over the parse limit', function (): void {
+    config(['openobserve-logger.http.max_parse_bytes' => 10]);
+
+    $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/big'), new Response(200, ['Content-Type' => 'text/plain'], str_repeat('a', 20)), 1.0);
+
+    expect($this->testHandler->getRecords()[0]->context['response']['body'])->toBe('[body too large to capture]')
+        ->and($this->testHandler->getRecords()[0]->context['response']['body_bytes'])->toBe(20);
+});
+
+it('truncates after redacting', function (): void {
+    config(['openobserve-logger.http.max_body_bytes' => 50]);
+    $json = json_encode(['token' => 't0ken-value', 'padding' => str_repeat('x', 160)]);
+
+    $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/token'), new Response(200, ['Content-Type' => 'application/json'], $json), 1.0);
+
+    $body = $this->testHandler->getRecords()[0]->context['response']['body'];
+
+    expect(strlen($json))->toBeGreaterThan(150)
+        ->and($body)->toEndWith('…[truncated]')
+        ->and($body)->not->toContain('t0ken-value')
+        ->and($body)->toStartWith('{"token":"[REDACTED]"');
+});
+
+it('shares a trace id across calls in one request', function (): void {
+    $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/one'), new Response(200), 1.0);
+    $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/two'), new Response(200), 1.0);
+
+    [$first, $second] = $this->testHandler->getRecords();
+
+    expect($first->context['trace_id'])->toBeString()->not->toBeEmpty()
+        ->and($second->context['trace_id'])->toBe($first->context['trace_id']);
+});
+
+it('uses the hidden openobserve trace id', function (): void {
+    Context::addHidden('openobserve_trace_id', 'trace-abc');
+
+    $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/one'), new Response(200), 1.0);
+
+    expect($this->testHandler->getRecords()[0]->context['trace_id'])->toBe('trace-abc');
+});
+
+it('records a job origin from the hidden context', function (): void {
+    Context::addHidden('openobserve_job', 'App\\Jobs\\SyncStock');
+
+    $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/one'), new Response(200), 1.0);
+
+    expect($this->testHandler->getRecords()[0]->context['origin'])->toBe(['type' => 'job', 'name' => 'App\\Jobs\\SyncStock']);
+});
+
+it('records the console command as the origin', function (): void {
+    $_SERVER['argv'] = ['artisan', 'orders:sync'];
+
+    $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/one'), new Response(200), 1.0);
+
+    expect($this->testHandler->getRecords()[0]->context['origin'])->toBe(['type' => 'console', 'name' => 'orders:sync']);
+});
+
+it('records the method and path as the origin of an unnamed http request', function (): void {
+    $property = new ReflectionProperty($this->app, 'isRunningInConsole');
+    $property->setValue($this->app, false);
+    $this->app->instance('request', HttpRequest::create('/orders/5', 'POST'));
+
+    $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/one'), new Response(200), 1.0);
+
+    expect($this->testHandler->getRecords()[0]->context['origin'])->toBe(['type' => 'http', 'name' => 'POST /orders/5']);
+});
+
+it('records the route name as the origin of a named http request', function (): void {
+    $property = new ReflectionProperty($this->app, 'isRunningInConsole');
+    $property->setValue($this->app, false);
+    Route::get('/orders/{order}', fn () => 'ok')->name('orders.show');
+    $request = HttpRequest::create('/orders/5');
+    $request->setRouteResolver(fn () => Route::getRoutes()->match($request));
+    $this->app->instance('request', $request);
+
+    $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/one'), new Response(200), 1.0);
+
+    expect($this->testHandler->getRecords()[0]->context['origin'])->toBe(['type' => 'http', 'name' => 'orders.show']);
+});

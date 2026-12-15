@@ -10,6 +10,15 @@ use Motomedialab\OpenObserveLogger\OpenObserveLoggerServiceProvider;
 class TestCase extends \Orchestra\Testbench\TestCase
 {
     /**
+     * @param  \Illuminate\Foundation\Application  $app
+     */
+    #[Override]
+    protected function defineEnvironment($app): void
+    {
+        $app['config']->set('openobserve-logger.http.enabled', true);
+    }
+
+    /**
      * @return array<int, class-string>
      */
     #[Override]
