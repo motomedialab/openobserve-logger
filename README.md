@@ -462,8 +462,12 @@ Because of step 3, records written inside a queue job reach OpenObserve as soon 
 Step 3 uses Laravel's queue events (`JobProcessed`, `JobExceptionOccurred` and `JobFailed`).
 Listening to them does not load the queue, so HTTP requests that never touch the queue stay as fast as before.
 
-A job run synchronously, with `dispatchSync()` or the `sync` driver, is a job too.
+A queued job (one that implements `ShouldQueue`) fires these events even when it runs straight away, with `dispatchSync()` or the `sync` queue driver.
 Its records are sent when it finishes, even if it runs inside another job.
+
+A job that does not implement `ShouldQueue` is different.
+`dispatchSync()` and `dispatch()` run it inline, like a normal method call, and no queue events fire.
+Its records are not sent when it finishes. They stay in the buffer of the request, job or command that ran it.
 
 ### Laravel Octane
 
@@ -544,6 +548,11 @@ The package never throws an exception into your app.
 
 An ingest fails when OpenObserve cannot be reached, or answers with a status that is not 2xx.
 
+Redirects are not followed, so a 3xx answer is a failure too.
+This catches a proxy that sends you to a login page, such as Cloudflare Access.
+If your server redirects `http` to `https`, set `OPENOBSERVE_URL` to the `https` URL.
+To follow redirects anyway, add `'allow_redirects' => true` to the `guzzle` option.
+
 When that happens:
 
 1. The failure is written to Laravel's emergency log.
@@ -583,7 +592,15 @@ Channels that write to the same URL, organisation and stream share one pause.
 
 > **Tip**
 > A fast shared store, such as Redis, Memcached or APCu, works best.
-> The `array` store is never shared, and the `database` store adds a query to every batch.
+> The `array` store is never shared between requests.
+
+> **Warning**
+> Avoid the `database` cache store for the cooldown.
+> The cooldown is checked before every batch, so it adds a query on your app's own database connection each time.
+> That query runs inside any database transaction that is open at the time.
+> Use `redis`, `memcached` or `file` instead, for example `OPENOBSERVE_COOLDOWN_STORE=file`.
+> The `file` store is shared by every process on one server, but not between servers.
+> That is enough to stop one server's PHP-FPM workers all waiting on a broken OpenObserve.
 
 > **Note**
 > If the cache store throws an error, the package carries on and keeps the pause in memory for that process instead.
@@ -691,7 +708,7 @@ If there was no response, it ends with `failed` instead of a status code.
 | `client` | The client name. See [Naming clients](#naming-clients). |
 | `outcome` | `success`, `http_error` (status 400 or above) or `connection_failed`. |
 | `trace_id` | An ID shared by every call in the same request, job or command. |
-| `origin` | Where the call came from: `type` (`http`, `job` or `console`) and `name` (route name, job class or command). For a job, this is the job that is running. Once a job run with `dispatchSync()` returns, calls are recorded against the job that ran it again. |
+| `origin` | Where the call came from: `type` (`http`, `job` or `console`) and `name` (route name, job class or command). For a job, this is the queued job that is running, including one run with `dispatchSync()` or the `sync` driver. Once that job returns, calls are recorded against whatever ran it again. A job that does not implement `ShouldQueue` runs inline without queue events, so its calls keep the origin of whatever ran it. |
 | `user_id` | The logged-in user's ID, if they have already been loaded. |
 | `duration_ms` | How long the call took, in milliseconds, rounded to 2 decimal places. `null` if it is not known. |
 | `request` | `method`, `url`, `host`, `path`, `headers`, `body` and `body_bytes`. |
@@ -887,30 +904,39 @@ Sensitive values are replaced with `[REDACTED]` before anything is stored.
 
 - **Headers** are matched by name.
 - **Query strings** are matched by key, in the logged URL. Any `user:password@` part is removed.
+- **URL fragments** that hold `key=value` pairs, such as `#access_token=abc&state=1`, are matched by key like the query string.
 - **URLs in headers** are redacted like the request URL. This covers `Location`, `Content-Location`, `Referer` and `Link`.
 - **Error messages** have every URL in them redacted like the request URL. Anything after the first line is dropped.
 - **Bodies** are matched by key. How depends on the content type:
 
 | Content type | How the body is checked |
 |---|---|
-| Anything ending in `json`, such as `application/json`, `text/json` or `application/vnd.api+json` | JSON keys at any depth. |
+| Anything ending in `json`, such as `application/json`, `text/json` or `application/vnd.api+json` | JSON keys at any depth. If the body is not valid JSON, it is checked as text instead (see below). |
 | `application/x-ndjson`, `application/jsonl`, `application/json-seq` and similar | Each line on its own, as JSON. Lines that are not JSON are checked like plain text. |
 | `application/x-www-form-urlencoded` | Form keys. |
 | Anything containing `xml`, such as `application/xml` or `application/soap+xml` | XML element and attribute names. |
-| `text/plain`, other `text/*` types, anything else, or no content type | Checked as JSON if it parses, otherwise as form data if it looks like `key=value&...`, otherwise as XML if it starts with `<`. |
+| `text/plain`, other `text/*` types, anything else, or no content type | Checked as JSON if it parses, otherwise as form data if it looks like `key=value&...`, otherwise as XML if it starts with `<`, otherwise as text. |
 
 Form keys match if any part of a nested key is listed.
 For example, `password[new]`, `token[0]`, `user[password]` and `auth[client_secret][value]` are all redacted.
 
+A body checked as text has the value after every listed `"key":` and `key=` masked.
+This catches secrets in JSON that is cut short or broken, such as `{"password":"hunter2"`, which becomes `{"password":"[REDACTED]"`.
+
 XML elements and attributes match on their name without any namespace prefix.
 For example, `<ns:Password>secret</ns:Password>` becomes `<ns:Password>[REDACTED]</ns:Password>`, and `token="abc"` becomes `token="[REDACTED]"`.
-Only elements that hold plain text or CDATA are masked. An element that holds other elements is left alone, but its children are still checked.
+Only elements that hold plain text, CDATA or comments are masked. An element that holds other elements is left alone, but its children are still checked.
+
+JSON bodies are decoded and encoded again after redaction, so spacing may change.
+Integers too big for PHP, such as 20 digit IDs, are kept exactly as they were.
+Invalid UTF-8 is replaced with `�` (the replacement character).
 
 All matching ignores upper and lower case.
 
 > **Note**
-> If an XML body is too complex to check safely, it is stored as `[body not redacted: too complex]` instead.
-> The raw body is never stored when a check fails.
+> A body is never stored without being checked.
+> A JSON body that cannot be decoded, for example because it is cut short or nested more than 512 levels deep, is checked as text instead.
+> If PHP's regular expressions give up on an XML or text body, `[body not redacted: too complex]` is stored instead.
 
 > **Warning**
 > Secrets in free text are not detected.
@@ -925,7 +951,7 @@ All matching ignores upper and lower case.
 
 **Query keys**
 
-`api_secret`, `access_token`, `key`, `api_key`, `apikey`, `token`, `client_secret`, `password`, `signature`, `sig`, `x-amz-signature`, `x-amz-credential`, `x-amz-security-token`
+`api_secret`, `access_token`, `id_token`, `key`, `api_key`, `apikey`, `token`, `client_secret`, `password`, `signature`, `sig`, `x-amz-signature`, `x-amz-credential`, `x-amz-security-token`
 
 **Body keys**
 
@@ -977,7 +1003,8 @@ Things to know:
 | Body over 1 MB | `[Payload too large]`. The body is not read or redacted. |
 | Binary content, such as an image or PDF | `[binary image/png]`, with the real content type. |
 | A stream that cannot be rewound | `[stream not captured]`, so your code can still read it. |
-| An XML body too complex to redact safely | `[body not redacted: too complex]`. |
+| A body with a `Content-Encoding` other than `identity`, such as gzip | `[encoded body: gzip]`, with the real encoding. The body is not read. |
+| An XML or text body too complex to redact safely | `[body not redacted: too complex]`. |
 | `OPENOBSERVE_HTTP_RECORD_BODIES=false` | `null`. The body is not read. |
 
 `body_bytes` always holds the real size, when it is known.
@@ -1074,6 +1101,25 @@ Set `OPENOBSERVE_URL` to an empty value in `phpunit.xml`:
 The channel then discards everything.
 
 HTTP capture is off by default, so it does not affect your tests either.
+
+The hooks set with `recordHttpUsing()` and `tapHttpRecordUsing()` are static.
+They stay set for the rest of the PHP process, including later tests.
+
+If your tests set them, reset them in `tearDown()`:
+
+```php
+use Motomedialab\OpenObserveLogger\OpenObserveLogger;
+
+protected function tearDown(): void
+{
+    OpenObserveLogger::flushState();
+
+    parent::tearDown();
+}
+```
+
+`flushState()` removes both hooks.
+You can also pass `null` to each one.
 
 ### Working on this package
 

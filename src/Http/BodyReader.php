@@ -19,10 +19,15 @@ final readonly class BodyReader
     /**
      * @return array{body: ?string, bytes: ?int}
      */
-    public function read(StreamInterface $body, string $contentType): array
+    public function read(StreamInterface $body, string $contentType, string $contentEncoding = ''): array
     {
         $type = strtolower(trim(explode(';', $contentType)[0]));
+        $encoding = strtolower(trim($contentEncoding));
         $size = $body->getSize();
+
+        if ($encoding !== '' && $encoding !== 'identity') {
+            return ['body' => "[encoded body: $encoding]", 'bytes' => $size];
+        }
 
         if (! $this->isTextLike($type)) {
             return ['body' => "[binary $type]", 'bytes' => $size];

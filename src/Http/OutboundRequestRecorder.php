@@ -206,7 +206,7 @@ final readonly class OutboundRequestRecorder
      */
     private function requestContext(RequestInterface $request): array
     {
-        $body = $this->body($request->getBody(), $request->getHeaderLine('Content-Type'));
+        $body = $this->body($request->getBody(), $request->getHeaderLine('Content-Type'), $request->getHeaderLine('Content-Encoding'));
 
         return [
             'method' => $request->getMethod(),
@@ -224,7 +224,7 @@ final readonly class OutboundRequestRecorder
      */
     private function responseContext(ResponseInterface $response): array
     {
-        $body = $this->body($response->getBody(), $response->getHeaderLine('Content-Type'));
+        $body = $this->body($response->getBody(), $response->getHeaderLine('Content-Type'), $response->getHeaderLine('Content-Encoding'));
 
         return [
             'status' => $response->getStatusCode(),
@@ -237,12 +237,12 @@ final readonly class OutboundRequestRecorder
     /**
      * @return array{body: ?string, bytes: ?int}
      */
-    private function body(StreamInterface $body, string $contentType): array
+    private function body(StreamInterface $body, string $contentType, string $contentEncoding): array
     {
         if (! config('openobserve-logger.http.record_bodies', true)) {
             return ['body' => null, 'bytes' => $body->getSize()];
         }
 
-        return $this->bodyReader->read($body, $contentType);
+        return $this->bodyReader->read($body, $contentType, $contentEncoding);
     }
 }

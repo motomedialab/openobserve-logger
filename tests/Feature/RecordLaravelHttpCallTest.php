@@ -13,6 +13,7 @@ use GuzzleHttp\TransferStats;
 use GuzzleHttp\Promise\Create;
 use Monolog\Handler\TestHandler;
 use GuzzleHttp\Handler\MockHandler;
+use Illuminate\Container\Container;
 use Illuminate\Contracts\Queue\Job;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Http;
@@ -373,4 +374,23 @@ it('builds a new recorder for each request scope', function (): void {
     app()->forgetScopedInstances();
 
     expect(resolve(OutboundRequestRecorder::class))->not->toBe($first);
+});
+
+it('records to the current container rather than the one the listener was registered in', function (): void {
+    config(['openobserve-logger.http.enabled' => true]);
+    Http::fake(['api.example.test/*' => Http::response('ok')]);
+
+    $sandbox = clone $this->app;
+    $sandbox->instance(OutboundRequestRecorder::class, new OutboundRequestRecorder(resolve(Redactor::class), resolve(BodyReader::class), new Logger('outbound', [$this->testHandler])));
+    $sandbox->instance(PendingRequestTimer::class, new PendingRequestTimer());
+
+    Container::setInstance($sandbox);
+
+    try {
+        Http::get('https://api.example.test/ping');
+    } finally {
+        Container::setInstance($this->app);
+    }
+
+    expect($this->testHandler->getRecords())->toHaveCount(1);
 });

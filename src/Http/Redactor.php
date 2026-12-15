@@ -21,13 +21,17 @@ final readonly class Redactor
 
     private const USERINFO_PATTERN = '~^([a-z][a-z\d+.-]*://)[^/?#@\s]*@~i';
 
-    private const QUERY_PAIR_PATTERN = '~(?<=[?&;])([^=&#\s]+)=([^&#\s]*)~';
+    private const QUERY_PAIR_PATTERN = '~(?<=[?&;#])([^=&#\s]+)=([^&#\s]*)~';
 
-    private const FORM_PATTERN = '/^[^=&\s]+=[^&\s]*(?:&[^=&\s]+(?:=[^&\s]*)?)*$/';
+    private const FORM_PATTERN = '/^(?=\S*=)[^=&\s]++(?:=[^&\s]*+)?(?:&[^=&\s]++(?:=[^&\s]*+)?)*+$/';
 
     private const XML_ATTRIBUTE_PATTERN = '~(?<=\s)((?:[\w.-]+:)?([\w.-]+)\s*=\s*)("[^"]*+"|\'[^\']*+\')~';
 
-    private const XML_ELEMENT_PATTERN = '~<((?:[\w.-]+:)?([\w.-]+))(\s[^<>]*+)?(?<!/)>(?:[^<]*+|<!\[CDATA\[.*?]]>)</\1\s*>~s';
+    private const XML_ELEMENT_PATTERN = '~<((?:[\w.-]+:)?([\w.-]+))(\s[^<>]*+)?(?<!/)>(?:[^<]++|<!--.*?-->|<!\[CDATA\[.*?]]>)*+</\1\s*>~s';
+
+    private const JSON_DECODE_FLAGS = JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE | JSON_BIGINT_AS_STRING;
+
+    private const JSON_ENCODE_FLAGS = JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION;
 
     private const URL_HEADERS = ['location', 'content-location', 'referer', 'link'];
 
@@ -94,7 +98,7 @@ final readonly class Redactor
         return match (true) {
             $type === 'application/x-www-form-urlencoded' => $this->encodedPairs($body, $listed),
             in_array($type, Redactor::JSON_LINES_TYPES, true) => $this->jsonLines($body, $listed),
-            str_ends_with($type, 'json') => $this->json($body, $listed) ?? $this->sniff($body, $listed),
+            str_ends_with($type, 'json') => $this->json($body, $listed) ?? $this->maskText($body, $listed),
             str_contains($type, 'xml') => $this->xml($body, $listed),
             default => $this->sniff($body, $listed),
         };
@@ -165,7 +169,11 @@ final readonly class Redactor
         $scheme = isset($parts['scheme']) ? $parts['scheme'] . ':' : '';
         $authority = isset($parts['host']) ? '//' . $parts['host'] . (isset($parts['port']) ? ':' . $parts['port'] : '') : '';
         $queryString = isset($parts['query']) ? '?' . $this->encodedPairs($parts['query'], $query) : '';
-        $fragment = isset($parts['fragment']) ? '#' . $parts['fragment'] : '';
+        $fragment = match (true) {
+            ! isset($parts['fragment']) => '',
+            str_contains($parts['fragment'], '=') => '#' . $this->encodedPairs($parts['fragment'], $query),
+            default => '#' . $parts['fragment'],
+        };
 
         return $scheme . $authority . ($parts['path'] ?? '') . $queryString . $fragment;
     }
@@ -189,7 +197,8 @@ final readonly class Redactor
     }
 
     /**
-     * Tries JSON, then form data, then XML, so bodies with a missing or generic content type are still redacted.
+     * Tries JSON, then form data, then XML, then masks listed keys in the text, so bodies with a missing or generic
+     * content type are still redacted.
      *
      * @param  array<array-key, int>  $listed
      */
@@ -210,7 +219,30 @@ final readonly class Redactor
             return $this->xml($body, $listed);
         }
 
-        return $body;
+        return $this->maskText($body, $listed);
+    }
+
+    /**
+     * Masks the values of listed keys written as `"key": value` or `key=value` in text that could not be parsed,
+     * such as truncated JSON.
+     *
+     * @param  array<array-key, int>  $listed
+     */
+    private function maskText(string $text, array $listed): string
+    {
+        if ($listed === []) {
+            return $text;
+        }
+
+        $keys = implode('|', array_map(fn (int|string $key): string => preg_quote((string) $key, '~'), array_keys($listed)));
+
+        $text = preg_replace('~("(?:' . $keys . ')"\s*+:\s*+)(?:"(?:[^"\\\\]++|\\\\.)*+"?|[^,}\]\s]++)~i', '$1"' . Redactor::MASK . '"', $text);
+
+        if ($text === null) {
+            return Redactor::TOO_COMPLEX;
+        }
+
+        return preg_replace('~((?<![\w.-])(?:' . $keys . ')\]*+)=[^&\s]*+~i', '$1=' . Redactor::MASK, $text) ?? Redactor::TOO_COMPLEX;
     }
 
     /**
@@ -263,16 +295,49 @@ final readonly class Redactor
     private function json(string $body, array $listed): ?string
     {
         try {
-            $decoded = json_decode($body, false, 512, JSON_THROW_ON_ERROR);
+            $decoded = json_decode($body, false, 512, Redactor::JSON_DECODE_FLAGS);
 
             if (! is_array($decoded) && ! $decoded instanceof stdClass) {
                 return null;
             }
 
-            return json_encode($this->redactStructure($decoded, $listed), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION);
+            if (preg_match('/\d{19}/', $body) !== 1) {
+                return json_encode($this->redactStructure($decoded, $listed), Redactor::JSON_ENCODE_FLAGS);
+            }
+
+            $marker = "\0openobserve-bigint:" . bin2hex(random_bytes(8)) . ':';
+            $marked = $this->markBigIntegers($decoded, json_decode($body, false, 512, JSON_INVALID_UTF8_SUBSTITUTE), $marker);
+            $encoded = json_encode($this->redactStructure($marked, $listed), Redactor::JSON_ENCODE_FLAGS);
+
+            return preg_replace('~"' . preg_quote(substr(json_encode($marker, JSON_THROW_ON_ERROR), 1, -1), '~') . '(-?\d++)"~', '$1', $encoded);
         } catch (JsonException) {
             return null;
         }
+    }
+
+    /**
+     * Big integers are decoded as strings to keep them exact. Comparing with a second decode, where they become
+     * floats, finds them so they can be written back as numbers after the marker is stripped.
+     */
+    private function markBigIntegers(mixed $exact, mixed $approximate, string $marker): mixed
+    {
+        if ($exact instanceof stdClass && $approximate instanceof stdClass) {
+            foreach (get_object_vars($exact) as $key => $item) {
+                $exact->{$key} = $this->markBigIntegers($item, $approximate->{$key} ?? null, $marker);
+            }
+
+            return $exact;
+        }
+
+        if (is_array($exact) && is_array($approximate)) {
+            foreach ($exact as $index => $item) {
+                $exact[$index] = $this->markBigIntegers($item, $approximate[$index] ?? null, $marker);
+            }
+
+            return $exact;
+        }
+
+        return is_string($exact) && is_float($approximate) ? $marker . $exact : $exact;
     }
 
     /**

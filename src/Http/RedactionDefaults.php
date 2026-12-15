@@ -32,6 +32,7 @@ final class RedactionDefaults
     public const QUERY = [
         'api_secret',
         'access_token',
+        'id_token',
         'key',
         'api_key',
         'apikey',

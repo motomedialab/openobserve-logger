@@ -117,6 +117,32 @@ it('records a placeholder for binary bodies without reading them', function (): 
         ->and($body->tell())->toBe(10);
 });
 
+it('records a placeholder for content-encoded bodies without reading them', function (): void {
+    $requestBody = Utils::streamFor(gzencode('{"password":"hunter2"}'));
+    $responseBody = Utils::streamFor(gzencode('{"token":"t"}'));
+
+    $this->recorder->record(
+        'laravel-http',
+        new Request('POST', 'https://api.example.test/a', ['Content-Type' => 'application/json', 'Content-Encoding' => 'gzip'], $requestBody),
+        new Response(200, ['Content-Type' => 'application/json', 'Content-Encoding' => 'br'], $responseBody),
+        1.0,
+    );
+
+    $context = $this->testHandler->getRecords()[0]->context;
+
+    expect($context['request']['body'])->toBe('[encoded body: gzip]')
+        ->and($context['request']['body_bytes'])->toBe($requestBody->getSize())
+        ->and($context['response']['body'])->toBe('[encoded body: br]')
+        ->and($context['response']['body_bytes'])->toBe($responseBody->getSize())
+        ->and($requestBody->tell())->toBe(0);
+});
+
+it('reads bodies with an identity content encoding', function (): void {
+    $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/a'), new Response(200, ['Content-Type' => 'application/json', 'Content-Encoding' => 'Identity'], '{"token":"t"}'), 1.0);
+
+    expect($this->testHandler->getRecords()[0]->context['response']['body'])->toBe('{"token":"[REDACTED]"}');
+});
+
 it('does not consume a non-seekable body', function (): void {
     $inner = Utils::streamFor('{"streamed":true}');
     $body = new NoSeekStream($inner);
@@ -456,4 +482,14 @@ it('reports each distinct capture failure to the emergency log once', function (
 
     expect(substr_count($emergencyLog, 'OpenObserve HTTP capture failed: logger down'))->toBe(1)
         ->and(substr_count($emergencyLog, 'OpenObserve HTTP capture failed: filter broke'))->toBe(1);
+});
+
+it('clears both hooks with flushState', function (): void {
+    OpenObserveLogger::recordHttpUsing(fn (): bool => false);
+    OpenObserveLogger::tapHttpRecordUsing(fn (array $record): array => $record);
+
+    OpenObserveLogger::flushState();
+
+    expect(OpenObserveLogger::httpRecordFilter())->toBeNull()
+        ->and(OpenObserveLogger::httpRecordTap())->toBeNull();
 });

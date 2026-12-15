@@ -61,9 +61,8 @@ final class OpenObserveLogger
     }
 
     /**
-     * Resets the static hooks and reported failures between tests.
-     *
-     * @internal
+     * Removes the hooks set by recordHttpUsing() and tapHttpRecordUsing(), and forgets which capture failures have
+     * been reported. They are static, so call this in your tests' tearDown() to stop them leaking into other tests.
      */
     public static function flushState(): void
     {

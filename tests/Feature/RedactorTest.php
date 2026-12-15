@@ -235,3 +235,75 @@ it('redacts listed query pairs in urls that cannot be parsed', function (): void
     expect(resolve(Redactor::class)->message('Failed https://u:p@x.test:99999/a?token=abc&b=1&api_key=k'))
         ->toBe('Failed https://x.test:99999/a?token=%5BREDACTED%5D&b=1&api_key=%5BREDACTED%5D');
 });
+
+it('redacts json bodies containing invalid utf-8', function (): void {
+    $body = resolve(Redactor::class)->body("{\"password\":\"hunter2\",\"name\":\"Jos\xE9\"}", 'application/json');
+
+    expect($body)->toBe("{\"password\":\"[REDACTED]\",\"name\":\"Jos\u{FFFD}\"}");
+});
+
+it('masks listed keys in json typed bodies that cannot be decoded', function (string $body, string $expected): void {
+    expect(resolve(Redactor::class)->body($body, 'application/json'))->toBe($expected);
+})->with([
+    'truncated' => ['{"password":"hunter2"', '{"password":"[REDACTED]"'],
+    'unterminated string' => ['{"Token": "abc', '{"Token": "[REDACTED]"'],
+    'bare value' => ['{"api_key": 12345, "a":', '{"api_key": "[REDACTED]", "a":'],
+    'escaped quotes' => ['{"secret":"a\"b","x":1,', '{"secret":"[REDACTED]","x":1,'],
+    'too deep' => [str_repeat('[', 600) . '{"password":"hunter2"}' . str_repeat(']', 600), str_repeat('[', 600) . '{"password":"[REDACTED]"}' . str_repeat(']', 600)],
+]);
+
+it('keeps big integers exact when redacting json', function (): void {
+    $json = '{"id":12345678901234567890,"ids":[-98765432109876543210,9223372036854775807],"label":"12345678901234567890","token":99999999999999999999,"f":1.5}';
+
+    expect(resolve(Redactor::class)->body($json, 'application/json'))
+        ->toBe('{"id":12345678901234567890,"ids":[-98765432109876543210,9223372036854775807],"label":"12345678901234567890","token":"[REDACTED]","f":1.5}');
+});
+
+it('stores a placeholder when the fallback mask cannot run', function (): void {
+    $jit = ini_get('pcre.jit');
+    $backtrackLimit = ini_get('pcre.backtrack_limit');
+    ini_set('pcre.jit', '0');
+    ini_set('pcre.backtrack_limit', '1');
+
+    try {
+        $body = resolve(Redactor::class)->body('{"password":"hunter2","a":"' . str_repeat('x', 100) . '"', 'application/json');
+    } finally {
+        ini_set('pcre.jit', (string) $jit);
+        ini_set('pcre.backtrack_limit', (string) $backtrackLimit);
+    }
+
+    expect($body)->toBe('[body not redacted: too complex]');
+});
+
+it('masks listed keys in untyped text that is not json, form data or xml', function (string $body, string $expected): void {
+    expect(resolve(Redactor::class)->body($body, 'text/plain'))->toBe($expected);
+})->with([
+    'truncated json' => ['{"password":"hunter2"', '{"password":"[REDACTED]"'],
+    'key=value in a sentence' => ['sent Password=hunter2 and token=abc&x=1 ok', 'sent Password=[REDACTED] and token=[REDACTED]&x=1 ok'],
+    'unlisted keys' => ['note: name=chris', 'note: name=chris'],
+]);
+
+it('redacts secrets in url fragments', function (): void {
+    $redactor = resolve(Redactor::class);
+
+    expect($redactor->uri('https://app.example.test/cb#access_token=xyz&id_token=abc&state=1'))
+        ->toBe('https://app.example.test/cb#access_token=%5BREDACTED%5D&id_token=%5BREDACTED%5D&state=1')
+        ->and($redactor->uri('https://app.example.test/docs#section-2'))->toBe('https://app.example.test/docs#section-2')
+        ->and($redactor->message('Redirected to https://app.example.test/cb#access_token=xyz'))->toBe('Redirected to https://app.example.test/cb#access_token=%5BREDACTED%5D');
+});
+
+it('redacts secrets in the fragment of urls that cannot be parsed', function (): void {
+    expect(resolve(Redactor::class)->uri('https:///cb#access_token=xyz&state=1'))->toBe('https:///cb#access_token=%5BREDACTED%5D&state=1');
+});
+
+it('sniffs untyped form bodies with bare keys in any position', function (): void {
+    $redactor = resolve(Redactor::class);
+
+    expect($redactor->body('flag&password=hunter2', 'text/plain'))->toBe('flag&password=%5BREDACTED%5D')
+        ->and($redactor->body('a=1&flag&token=t', ''))->toBe('a=1&flag&token=%5BREDACTED%5D');
+});
+
+it('masks xml elements whose text is split by a comment', function (): void {
+    expect(resolve(Redactor::class)->body('<login><password>hun<!-- c -->ter2</password><user>chris</user></login>', 'application/xml'))
+        ->toBe('<login><password>[REDACTED]</password><user>chris</user></login>');
+});

@@ -26,6 +26,8 @@ final class OpenObserveHandler extends AbstractProcessingHandler
 
     private readonly Cooldown $cooldown;
 
+    private bool $sending = false;
+
     /**
      * @param  ?Cooldown  $cooldown  Pauses sends after a failure. Defaults to a 30 second pause shared through the default cache store.
      * @param  array<string, mixed>  $requestOptions  Guzzle request options sent with every ingest, such as `timeout` and `headers`.
@@ -78,18 +80,34 @@ final class OpenObserveHandler extends AbstractProcessingHandler
     /**
      * @param  array<int, LogRecord>  $records
      */
+    /**
+     * Ignores records logged while a send is in progress, such as by a cache store that logs when the cooldown is
+     * read. Without this, Monolog's buffer would flush the batch being sent a second time.
+     *
+     * @param  array<int, LogRecord>  $records
+     */
     private function send(array $records): void
     {
-        if ($records === [] || $this->cooldown->isActive()) {
+        if ($this->sending || $records === []) {
             return;
         }
 
-        $documents = array_filter(array_map($this->encode(...), $records), is_string(...));
+        $this->sending = true;
 
-        foreach ($this->chunk($documents) as $chunk) {
-            if (! $this->post('[' . implode(',', $chunk) . ']')) {
+        try {
+            if ($this->cooldown->isActive()) {
                 return;
             }
+
+            $documents = array_filter(array_map($this->encode(...), $records), is_string(...));
+
+            foreach ($this->chunk($documents) as $chunk) {
+                if (! $this->post('[' . implode(',', $chunk) . ']')) {
+                    return;
+                }
+            }
+        } finally {
+            $this->sending = false;
         }
     }
 

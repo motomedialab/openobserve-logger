@@ -23,6 +23,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Queue\Events\JobFailed;
 use Illuminate\Contracts\Cache\Factory;
+use Illuminate\Cache\Events\CacheMissed;
 use Monolog\Processor\ProcessIdProcessor;
 use GuzzleHttp\Exception\ConnectException;
 use Illuminate\Queue\Events\JobExceptionOccurred;
@@ -1029,4 +1030,55 @@ it('does not read the package config again when the config is cached', function 
     } finally {
         unlink($cachedConfig);
     }
+});
+
+it('sends a batch once when reading the cooldown logs to the same channel', function (): void {
+    $history = [];
+    bindOpenObserveClient(array_fill(0, 5, new Response(200)), $history);
+    config(['openobserve-logger.url' => 'https://o2.example.test', 'openobserve-logger.buffer_limit' => 2, 'openobserve-logger.compress' => false]);
+
+    Event::listen(CacheMissed::class, function (): void {
+        Log::channel('openobserve')->info('cache missed');
+    });
+
+    Log::channel('openobserve')->info('first');
+    Log::channel('openobserve')->info('second');
+    Log::channel('openobserve')->info('third');
+
+    expect($history)->toHaveCount(1)
+        ->and(array_column(ingestedDocuments($history), 'message'))->toBe(['first', 'second']);
+});
+
+function redirectingIngest(array &$history): HandlerStack
+{
+    $stack = HandlerStack::create(new MockHandler([new Response(302, ['Location' => 'https://login.example.test/']), new Response(200)]));
+    $stack->push(Middleware::history($history));
+
+    return $stack;
+}
+
+it('treats a redirect from the ingest endpoint as a failure', function (): void {
+    $history = [];
+    config(['openobserve-logger.url' => 'https://o2.example.test', 'openobserve-logger.guzzle' => ['handler' => redirectingIngest($history)]]);
+
+    $emergencyLog = captureErrorLog(function (): void {
+        Log::channel('openobserve')->info('x');
+        Log::channel('openobserve')->getLogger()->close();
+    });
+
+    expect($history)->toHaveCount(1)
+        ->and($emergencyLog)->toContain('OpenObserve ingest failed: HTTP 302');
+});
+
+it('follows ingest redirects when the guzzle options allow them', function (): void {
+    $history = [];
+    config(['openobserve-logger.url' => 'https://o2.example.test', 'openobserve-logger.guzzle' => ['handler' => redirectingIngest($history), 'allow_redirects' => true]]);
+
+    $emergencyLog = captureErrorLog(function (): void {
+        Log::channel('openobserve')->info('x');
+        Log::channel('openobserve')->getLogger()->close();
+    });
+
+    expect($history)->toHaveCount(2)
+        ->and($emergencyLog)->toBe('');
 });
