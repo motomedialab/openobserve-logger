@@ -5,9 +5,10 @@ declare(strict_types=1);
 namespace Motomedialab\OpenObserveLogger\Tests;
 
 use Override;
+use Orchestra\Testbench\TestCase as OrchestraTestCase;
 use Motomedialab\OpenObserveLogger\OpenObserveLoggerServiceProvider;
 
-class TestCase extends \Orchestra\Testbench\TestCase
+abstract class TestCase extends OrchestraTestCase
 {
     /**
      * @param  \Illuminate\Foundation\Application  $app

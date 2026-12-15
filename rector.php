@@ -5,6 +5,9 @@ declare(strict_types=1);
 use Rector\Config\RectorConfig;
 use Rector\Set\ValueObject\SetList;
 use RectorLaravel\Set\LaravelSetList;
+use RectorLaravel\Rector\StaticCall\CarbonToDateFacadeRector;
+use Rector\CodingStyle\Rector\Catch_\CatchExceptionNameMatchingTypeRector;
+use RectorLaravel\Rector\ArrayDimFetch\ServerVariableToRequestFacadeRector;
 use RectorLaravel\Rector\ClassMethod\AddGenericReturnTypeToRelationsRector;
 
 return RectorConfig::configure()
@@ -14,6 +17,11 @@ return RectorConfig::configure()
     ])
     ->withRules([
         AddGenericReturnTypeToRelationsRector::class,
+    ])
+    ->withSkip([
+        CatchExceptionNameMatchingTypeRector::class,
+        CarbonToDateFacadeRector::class,
+        ServerVariableToRequestFacadeRector::class,
     ])
     ->withImportNames()
     ->withSets([

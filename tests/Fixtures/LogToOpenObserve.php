@@ -14,6 +14,7 @@ final class LogToOpenObserve implements ShouldQueue
 
     public function __construct(public string $message)
     {
+        //
     }
 
     public function handle(): void

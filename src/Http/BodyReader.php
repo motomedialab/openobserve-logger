@@ -13,6 +13,7 @@ final readonly class BodyReader
 
     public function __construct(private Redactor $redactor, private Repository $config)
     {
+        //
     }
 
     /**
@@ -24,7 +25,7 @@ final readonly class BodyReader
         $size = $body->getSize();
 
         if (! $this->isTextLike($type)) {
-            return ['body' => "[binary {$type}]", 'bytes' => $size];
+            return ['body' => "[binary $type]", 'bytes' => $size];
         }
 
         if (! $body->isSeekable()) {
@@ -92,6 +93,6 @@ final readonly class BodyReader
             return $body;
         }
 
-        return mb_strcut($body, 0, $maxBodyBytes, 'UTF-8') . self::TRUNCATED;
+        return mb_strcut($body, 0, $maxBodyBytes, 'UTF-8') . BodyReader::TRUNCATED;
     }
 }

@@ -23,6 +23,6 @@ final class CallsExampleApiJob implements ShouldQueue
     {
         Http::get('https://api.example.test/from-job');
 
-        self::$probeResult = self::$probe instanceof Closure ? (self::$probe)() : null;
+        CallsExampleApiJob::$probeResult = CallsExampleApiJob::$probe instanceof Closure ? (CallsExampleApiJob::$probe)() : null;
     }
 }

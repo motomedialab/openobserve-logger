@@ -15,6 +15,7 @@ final readonly class RecordLaravelHttpCall
 {
     public function __construct(private Repository $config, private Container $container)
     {
+        //
     }
 
     public function handle(ResponseReceived|ConnectionFailed $event): void

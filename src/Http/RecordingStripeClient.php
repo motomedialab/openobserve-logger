@@ -16,13 +16,22 @@ final readonly class RecordingStripeClient implements ClientInterface
 {
     public function __construct(private ClientInterface $inner, private OutboundRequestRecorder $recorder)
     {
+        //
     }
 
+    /**
+     * @return array<string, mixed>
+     */
     public function getUserAgentInfo(): array
     {
         return method_exists($this->inner, 'getUserAgentInfo') ? $this->inner->getUserAgentInfo() : [];
     }
 
+    /**
+     * @param  list<string>  $headers
+     * @param  array<string, mixed>  $params
+     * @return array<int, mixed>
+     */
     public function request($method, $absUrl, $headers, $params, $hasFile, $apiMode = 'v1', $maxNetworkRetries = null)
     {
         $start = Stopwatch::start();
@@ -41,7 +50,9 @@ final readonly class RecordingStripeClient implements ClientInterface
     }
 
     /**
-     * @param  array{0: mixed, 1: mixed, 2: mixed}|null  $result
+     * @param  list<string>  $headers
+     * @param  array<string, mixed>  $params
+     * @param  array<int, mixed>|null  $result
      */
     private function record(mixed $method, mixed $absUrl, mixed $headers, mixed $params, mixed $hasFile, mixed $apiMode, ?array $result, float $durationMs, ?Throwable $exception = null): void
     {
@@ -89,6 +100,7 @@ final readonly class RecordingStripeClient implements ClientInterface
     }
 
     /**
+     * @param  iterable<string, mixed>  $headers
      * @return array<string, string>
      */
     private function plainHeaders(iterable $headers): array

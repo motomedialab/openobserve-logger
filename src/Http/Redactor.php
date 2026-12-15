@@ -19,18 +19,19 @@ final readonly class Redactor
 
     public function __construct(private Repository $config)
     {
+        //
     }
 
     /**
-     * @param  array<string, list<string>>  $headers
-     * @return array<string, list<string>>
+     * @param  array<string, array<string>>  $headers
+     * @return array<string, array<string>>
      */
     public function headers(array $headers): array
     {
         $redacted = [];
 
         foreach ($headers as $name => $values) {
-            $redacted[$name] = $this->isListed((string) $name, 'headers') ? [self::MASK] : $values;
+            $redacted[$name] = $this->isListed((string) $name, 'headers') ? [Redactor::MASK] : $values;
         }
 
         return $redacted;
@@ -61,7 +62,7 @@ final readonly class Redactor
     {
         $firstLine = rtrim(explode("\n", $message, 2)[0], "\r");
 
-        return (string) preg_replace_callback(self::URL_PATTERN, fn (array $matches): string => $this->uri($matches[0]), $firstLine);
+        return (string) preg_replace_callback(Redactor::URL_PATTERN, fn (array $matches): string => $this->uri($matches[0]), $firstLine);
     }
 
     public function body(string $body, string $contentType): string
@@ -77,7 +78,7 @@ final readonly class Redactor
         }
 
         if ($type === '') {
-            return $this->json($body) ?? (preg_match(self::FORM_PATTERN, $body) === 1 ? $this->encodedPairs($body, 'body') : $body);
+            return $this->json($body) ?? (preg_match(Redactor::FORM_PATTERN, $body) === 1 ? $this->encodedPairs($body, 'body') : $body);
         }
 
         return $body;
@@ -102,7 +103,7 @@ final readonly class Redactor
     {
         if ($value instanceof stdClass) {
             foreach (get_object_vars($value) as $key => $item) {
-                $value->{$key} = $this->isListed((string) $key, 'body') ? self::MASK : $this->redactStructure($item);
+                $value->{$key} = $this->isListed((string) $key, 'body') ? Redactor::MASK : $this->redactStructure($item);
             }
 
             return $value;
@@ -123,7 +124,7 @@ final readonly class Redactor
             [$key] = explode('=', $pair, 2);
 
             $pairs[] = $this->isListed($this->lastSegment(urldecode($key)), $list) || $this->isListed(urldecode($key), $list)
-                ? $key . '=' . rawurlencode(self::MASK)
+                ? $key . '=' . rawurlencode(Redactor::MASK)
                 : $pair;
         }
 
@@ -132,14 +133,14 @@ final readonly class Redactor
 
     private function lastSegment(string $key): string
     {
-        $key = preg_replace('/(\[])+$/', '', $key);
+        $key = (string) preg_replace('/(\[])+$/', '', $key);
 
         return preg_match('/\[([^\[\]]*)]$/', $key, $matches) === 1 ? $matches[1] : $key;
     }
 
     private function isListed(string $key, string $list): bool
     {
-        $entries = array_map(strtolower(...), array_map(strval(...), (array) $this->config->get("openobserve-logger.http.redact.{$list}")));
+        $entries = array_map(strtolower(...), array_map(strval(...), (array) $this->config->get("openobserve-logger.http.redact.$list")));
 
         return in_array(strtolower($key), $entries, true);
     }

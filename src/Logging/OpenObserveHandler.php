@@ -20,8 +20,14 @@ final class OpenObserveHandler extends AbstractProcessingHandler
 
     private ?int $pausedUntil = null;
 
-    public function __construct(private readonly ClientInterface $http, private readonly string $endpoint, private readonly string $username, private readonly string $password, Level|int|string $level = Level::Debug, private readonly int $failureCooldown = 30)
-    {
+    public function __construct(
+        private readonly ClientInterface $http,
+        private readonly string $endpoint,
+        private readonly string $username,
+        private readonly string $password,
+        Level|int|string $level = Level::Debug,
+        private readonly int $failureCooldown = 30,
+    ) {
         parent::__construct($level);
 
         $this->normalizer = new NormalizerFormatter();

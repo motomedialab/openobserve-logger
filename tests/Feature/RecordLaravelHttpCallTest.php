@@ -28,7 +28,7 @@ function bindRecorderWithHandler(TestHandler $testHandler): void
 {
     config(['openobserve-logger.http.enabled' => true]);
 
-    app()->instance(OutboundRequestRecorder::class, new OutboundRequestRecorder(resolve(Redactor::class), resolve(BodyReader::class), new Logger('outbound', [$testHandler])));
+    app()->instance(OutboundRequestRecorder::class, new OutboundRequestRecorder(resolve(Redactor::class), resolve(BodyReader::class), new Logger('outbound', [$testHandler]), app()));
 }
 
 function captureOpenObserve(array &$history, int $responses = 1): void
@@ -173,7 +173,7 @@ it('keeps default redaction when the published config has a partial http section
     config(['openobserve-logger' => ['http' => $published]]);
     (new OpenObserveLoggerServiceProvider($this->app))->register();
     $testHandler = new TestHandler();
-    $recorder = new OutboundRequestRecorder(resolve(Redactor::class), resolve(BodyReader::class), new Logger('outbound', [$testHandler]));
+    $recorder = new OutboundRequestRecorder(resolve(Redactor::class), resolve(BodyReader::class), new Logger('outbound', [$testHandler]), app());
 
     $recorder->record(
         'laravel-http',

@@ -19,7 +19,7 @@ beforeEach(function (): void {
     config(['openobserve-logger.http.enabled' => true]);
 
     $this->testHandler = new TestHandler();
-    $this->recorder = new OutboundRequestRecorder(resolve(Redactor::class), resolve(BodyReader::class), new Logger('outbound', [$this->testHandler]));
+    $this->recorder = new OutboundRequestRecorder(resolve(Redactor::class), resolve(BodyReader::class), new Logger('outbound', [$this->testHandler]), app());
 });
 
 afterEach(function (): void {

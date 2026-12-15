@@ -44,10 +44,16 @@ final class OpenObserveLoggerServiceProvider extends ServiceProvider
 
         $this->app->singleton(BufferRegistry::class);
 
-        $this->app->singleton(OutboundRequestRecorder::class, fn (): OutboundRequestRecorder => new OutboundRequestRecorder(
+        $this->app->bind(CreateOpenObserveLogger::class, fn (Application $app): CreateOpenObserveLogger => new CreateOpenObserveLogger(
+            $app->make(BufferRegistry::class),
+            $app->make('openobserve-logger.client'),
+        ));
+
+        $this->app->singleton(OutboundRequestRecorder::class, fn (Application $app): OutboundRequestRecorder => new OutboundRequestRecorder(
             resolve(Redactor::class),
             resolve(BodyReader::class),
             Log::channel(config('openobserve-logger.http.channel')),
+            $app,
         ));
 
         $this->callAfterResolving('log', function (LogManager $log): void {

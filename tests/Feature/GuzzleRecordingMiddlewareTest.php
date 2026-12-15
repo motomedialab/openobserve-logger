@@ -23,7 +23,7 @@ beforeEach(function (): void {
     config(['openobserve-logger.http.enabled' => true]);
 
     $this->testHandler = new TestHandler();
-    $this->recorder = new OutboundRequestRecorder(resolve(Redactor::class), resolve(BodyReader::class), new Logger('outbound', [$this->testHandler]));
+    $this->recorder = new OutboundRequestRecorder(resolve(Redactor::class), resolve(BodyReader::class), new Logger('outbound', [$this->testHandler]), app());
     $this->mock = new MockHandler();
     $this->client = function () {
         $stack = HandlerStack::create($this->mock);
@@ -59,7 +59,7 @@ it('records rejected guzzle requests and rethrows', function (): void {
 
 it('redacts secrets in rejected guzzle request messages', function (): void {
     $url = 'https://www.google-analytics.com/mp/collect?api_secret=abc&x=1';
-    $this->mock->append(new ConnectException("cURL error 7: refused for {$url}", new Request('GET', $url)));
+    $this->mock->append(new ConnectException("cURL error 7: refused for $url", new Request('GET', $url)));
 
     expect(fn () => ($this->client)()->get($url))->toThrow(ConnectException::class);
 

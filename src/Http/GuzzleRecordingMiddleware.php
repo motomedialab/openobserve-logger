@@ -16,6 +16,7 @@ final readonly class GuzzleRecordingMiddleware
 {
     public function __construct(private string $client, private ?OutboundRequestRecorder $recorder = null)
     {
+        //
     }
 
     public function __invoke(callable $handler): Closure

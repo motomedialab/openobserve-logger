@@ -20,7 +20,7 @@ final class OpenObserveLogger
     public static function guzzleHandlerStack(string $client): HandlerStack
     {
         $stack = HandlerStack::create();
-        $stack->push(self::guzzleMiddleware($client), 'openobserve-logger');
+        $stack->push(OpenObserveLogger::guzzleMiddleware($client), 'openobserve-logger');
 
         return $stack;
     }

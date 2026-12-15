@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Motomedialab\OpenObserveLogger\Logging;
 
 use Monolog\Logger;
+use GuzzleHttp\ClientInterface;
 use Monolog\Handler\NullHandler;
 use Monolog\Handler\BufferHandler;
 use Monolog\Handler\HandlerInterface;
@@ -13,8 +14,9 @@ final class CreateOpenObserveLogger
 {
     private const CHANNEL_KEYS = ['url', 'organisation', 'stream', 'username', 'password', 'buffer_limit', 'level', 'failure_cooldown'];
 
-    public function __construct(private readonly BufferRegistry $buffers)
+    public function __construct(private readonly BufferRegistry $buffers, private readonly ClientInterface $client)
     {
+        //
     }
 
     /**
@@ -35,8 +37,8 @@ final class CreateOpenObserveLogger
     {
         $config = [];
 
-        foreach (self::CHANNEL_KEYS as $key) {
-            $config[$key] = $channelConfig[$key] ?? config("openobserve-logger.{$key}");
+        foreach (CreateOpenObserveLogger::CHANNEL_KEYS as $key) {
+            $config[$key] = $channelConfig[$key] ?? config("openobserve-logger.$key");
         }
 
         return $config;
@@ -55,9 +57,17 @@ final class CreateOpenObserveLogger
 
         $endpoint = sprintf('%s/api/%s/%s/_json', rtrim($url, '/'), rawurlencode((string) ($config['organisation'] ?? 'default')), rawurlencode((string) ($config['stream'] ?? 'default')));
 
-        $level = (string) ($config['level'] ?? 'debug');
+        // @phpstan-ignore argument.type (monolog documents a literal union, but accepts any configured level name)
+        $level = Logger::toMonologLevel((string) ($config['level'] ?? 'debug'));
 
-        $handler = new OpenObserveHandler(resolve('openobserve-logger.client'), $endpoint, (string) ($config['username'] ?? ''), (string) ($config['password'] ?? ''), $level, max(0, (int) ($config['failure_cooldown'] ?? 30)));
+        $handler = new OpenObserveHandler(
+            $this->client,
+            $endpoint,
+            (string) ($config['username'] ?? ''),
+            (string) ($config['password'] ?? ''),
+            $level,
+            max(0, (int) ($config['failure_cooldown'] ?? 30)),
+        );
 
         $buffer = new BufferHandler($handler, bufferLimit: $this->bufferLimit($config), level: $level, flushOnOverflow: true);
 

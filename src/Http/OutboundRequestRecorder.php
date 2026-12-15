@@ -8,14 +8,21 @@ use Throwable;
 use Psr\Log\LogLevel;
 use Illuminate\Support\Str;
 use Psr\Log\LoggerInterface;
+use Illuminate\Contracts\Auth\Factory;
 use Psr\Http\Message\RequestInterface;
 use Illuminate\Support\Facades\Context;
 use Psr\Http\Message\ResponseInterface;
+use Illuminate\Contracts\Foundation\Application;
 
 final readonly class OutboundRequestRecorder
 {
-    public function __construct(private Redactor $redactor, private BodyReader $bodyReader, private LoggerInterface $logger)
-    {
+    public function __construct(
+        private Redactor $redactor,
+        private BodyReader $bodyReader,
+        private LoggerInterface $logger,
+        private Application $app,
+    ) {
+        //
     }
 
     public function record(string $client, RequestInterface $request, ?ResponseInterface $response, ?float $durationMs, ?Throwable $exception = null): void
@@ -50,11 +57,11 @@ final readonly class OutboundRequestRecorder
     private function userId(): int|string|null
     {
         try {
-            if (! app()->bound('auth')) {
+            if (! $this->app->bound('auth')) {
                 return null;
             }
 
-            $auth = app('auth')->guard();
+            $auth = $this->app->make(Factory::class)->guard();
 
             return $auth->hasUser() ? $auth->id() : null;
         } catch (Throwable) {
@@ -105,7 +112,7 @@ final readonly class OutboundRequestRecorder
             return ['type' => 'job', 'name' => $job];
         }
 
-        if (app()->runningInConsole()) {
+        if ($this->app->runningInConsole()) {
             return ['type' => 'console', 'name' => (string) ($_SERVER['argv'][1] ?? 'unknown')];
         }
 
@@ -115,7 +122,7 @@ final readonly class OutboundRequestRecorder
     }
 
     /**
-     * @return array{method: string, url: string, host: string, path: string, headers: array<string, list<string>>, body: ?string, body_bytes: ?int}
+     * @return array{method: string, url: string, host: string, path: string, headers: array<string, array<string>>, body: ?string, body_bytes: ?int}
      */
     private function requestContext(RequestInterface $request): array
     {
@@ -133,7 +140,7 @@ final readonly class OutboundRequestRecorder
     }
 
     /**
-     * @return array{status: int, headers: array<string, list<string>>, body: ?string, body_bytes: ?int}
+     * @return array{status: int, headers: array<string, array<string>>, body: ?string, body_bytes: ?int}
      */
     private function responseContext(ResponseInterface $response): array
     {
