@@ -26,6 +26,11 @@ afterEach(function (): void {
     ApiRequestor::setHttpClient(null);
 });
 
+function configuredStripeClient(): mixed
+{
+    return (new ReflectionProperty(ApiRequestor::class, '_httpClient'))->getValue();
+}
+
 it('records stripe requests with the secret key redacted', function (): void {
     $result = ['{"id":"re_1"}', 200, new CaseInsensitiveArray(['Content-Type' => 'application/json'])];
     $inner = Double::for(ClientInterface::class);
@@ -85,13 +90,13 @@ it('does not wire stripe when capture is disabled', function (): void {
 
     OpenObserveLogger::captureStripe();
 
-    expect(ApiRequestor::httpClient())->not->toBeInstanceOf(RecordingStripeClient::class);
+    expect(configuredStripeClient())->not->toBeInstanceOf(RecordingStripeClient::class);
 });
 
 it('wires stripe when capture is enabled', function (): void {
     OpenObserveLogger::captureStripe();
 
-    expect(ApiRequestor::httpClient())->toBeInstanceOf(RecordingStripeClient::class);
+    expect(configuredStripeClient())->toBeInstanceOf(RecordingStripeClient::class);
 });
 
 it('still calls the inner client when a header cannot be recorded', function (): void {
@@ -114,11 +119,11 @@ it('returns a result with an unrecordable status', function (): void {
 
 it('does not wrap the stripe client twice', function (): void {
     OpenObserveLogger::captureStripe();
-    $first = ApiRequestor::httpClient();
+    $first = configuredStripeClient();
 
     OpenObserveLogger::captureStripe();
 
-    expect(ApiRequestor::httpClient())->toBe($first);
+    expect(configuredStripeClient())->toBe($first);
 });
 
 it('wraps the currently configured stripe client', function (): void {
@@ -128,5 +133,5 @@ it('wraps the currently configured stripe client', function (): void {
 
     OpenObserveLogger::captureStripe();
 
-    expect(ApiRequestor::httpClient())->toBeInstanceOf(RecordingStripeClient::class);
+    expect(configuredStripeClient())->toBeInstanceOf(RecordingStripeClient::class);
 });

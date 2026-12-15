@@ -11,34 +11,68 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  quality:
+    runs-on: ubuntu-latest
+
+    name: Code quality
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: curl, mbstring, fileinfo
+          coverage: none
+
+      - name: Validate composer.json
+        run: composer validate --strict
+
+      - name: Install dependencies
+        run: composer update --prefer-stable --prefer-dist --no-interaction
+
+      - name: Audit dependencies
+        run: composer audit
+
+      - name: Check code style
+        run: vendor/bin/pint --test
+
+      - name: Check refactoring rules
+        run: vendor/bin/rector --dry-run
+
+      - name: Run static analysis
+        run: vendor/bin/phpstan analyse
+
   test:
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
+
+    needs: quality
+
     strategy:
       fail-fast: true
       matrix:
-        os: [ ubuntu-latest ]
         php: ['8.2', '8.3', '8.4', '8.5']
         laravel: ['11.*', '12.*', '13.*']
-        testbench: ['9.*', '10.*', '11.*']
-        stability: [ prefer-stable ]
+        stability: [prefer-lowest, prefer-stable]
+        include:
+          - laravel: '11.*'
+            testbench: '9.*'
+          - laravel: '12.*'
+            testbench: '10.*'
+          - laravel: '13.*'
+            testbench: '11.*'
         exclude:
-          - laravel: '11.*'
-            testbench: '10.*'
-          - laravel: '11.*'
-            testbench: '11.*'
-          - laravel: '12.*'
-            testbench: '9.*'
-          - laravel: '12.*'
-            testbench: '11.*'
-          - laravel: '13.*'
-            testbench: '9.*'
-          - laravel: '13.*'
-            testbench: '10.*'
           - laravel: '13.*'
             php: '8.2'
 
-    name: P${{ matrix.php }} - L${{ matrix.laravel }} - ${{ matrix.stability }} - ${{ matrix.os }}
+    name: P${{ matrix.php }} - L${{ matrix.laravel }} - ${{ matrix.stability }}
 
     steps:
       - name: Checkout code
@@ -55,15 +89,6 @@ jobs:
         run: |
           composer require "laravel/framework:${{ matrix.laravel }}" "orchestra/testbench:${{ matrix.testbench }}" --dev --no-interaction --no-update
           composer update --${{ matrix.stability }} --prefer-dist --no-interaction
-
-      - name: Check for automated refactors
-        run: vendor/bin/rector --dry-run
-
-      - name: Run static analysis
-        run: vendor/bin/phpstan analyse
-
-      - name: Ensure code structure
-        run: vendor/bin/pint --test
 
       - name: Run tests
         run: vendor/bin/pest
