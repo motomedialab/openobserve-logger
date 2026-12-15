@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Motomedialab\OpenObserveLogger\Http;
 
+use Throwable;
 use Stripe\Util\Util;
 use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
@@ -24,22 +25,34 @@ final readonly class RecordingStripeClient implements ClientInterface
 
     public function request($method, $absUrl, $headers, $params, $hasFile, $apiMode = 'v1', $maxNetworkRetries = null)
     {
-        $start = hrtime(true);
-        $request = $this->psrRequest($method, $absUrl, $headers, $params, $hasFile, $apiMode);
+        $start = Stopwatch::start();
 
         try {
             $result = $this->inner->request($method, $absUrl, $headers, $params, $hasFile, $apiMode, $maxNetworkRetries);
         } catch (ApiConnectionException $exception) {
-            $this->recorder->record('stripe', $request, null, $this->elapsed($start), $exception);
+            $this->record($method, $absUrl, $headers, $params, $hasFile, $apiMode, null, Stopwatch::elapsedMs($start), $exception);
 
             throw $exception;
         }
 
-        [$body, $status, $responseHeaders] = $result;
-
-        $this->recorder->record('stripe', $request, new Response((int) $status, $this->plainHeaders($responseHeaders), (string) $body), $this->elapsed($start));
+        $this->record($method, $absUrl, $headers, $params, $hasFile, $apiMode, $result, Stopwatch::elapsedMs($start));
 
         return $result;
+    }
+
+    /**
+     * @param  array{0: mixed, 1: mixed, 2: mixed}|null  $result
+     */
+    private function record(mixed $method, mixed $absUrl, mixed $headers, mixed $params, mixed $hasFile, mixed $apiMode, ?array $result, float $durationMs, ?Throwable $exception = null): void
+    {
+        try {
+            $request = $this->psrRequest((string) $method, (string) $absUrl, (array) $headers, (array) $params, (bool) $hasFile, (string) $apiMode);
+            $response = $result === null ? null : new Response((int) $result[1], $this->plainHeaders($result[2]), (string) $result[0]);
+
+            $this->recorder->record('stripe', $request, $response, $durationMs, $exception);
+        } catch (Throwable) {
+            return;
+        }
     }
 
     /**
@@ -81,10 +94,5 @@ final readonly class RecordingStripeClient implements ClientInterface
     private function plainHeaders(iterable $headers): array
     {
         return array_map(strval(...), is_array($headers) ? $headers : iterator_to_array($headers));
-    }
-
-    private function elapsed(int|float $start): float
-    {
-        return round((hrtime(true) - $start) / 1_000_000, 2);
     }
 }

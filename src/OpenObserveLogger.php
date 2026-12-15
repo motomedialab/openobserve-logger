@@ -6,7 +6,6 @@ namespace Motomedialab\OpenObserveLogger;
 
 use Stripe\ApiRequestor;
 use GuzzleHttp\HandlerStack;
-use Stripe\HttpClient\CurlClient;
 use Motomedialab\OpenObserveLogger\Http\RecordingStripeClient;
 use Motomedialab\OpenObserveLogger\Http\OutboundRequestRecorder;
 use Motomedialab\OpenObserveLogger\Http\GuzzleRecordingMiddleware;
@@ -32,6 +31,12 @@ final class OpenObserveLogger
             return;
         }
 
-        ApiRequestor::setHttpClient(new RecordingStripeClient(CurlClient::instance(), resolve(OutboundRequestRecorder::class)));
+        $current = ApiRequestor::httpClient();
+
+        if ($current instanceof RecordingStripeClient) {
+            return;
+        }
+
+        ApiRequestor::setHttpClient(new RecordingStripeClient($current, resolve(OutboundRequestRecorder::class)));
     }
 }

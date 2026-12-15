@@ -25,11 +25,11 @@ final readonly class GuzzleRecordingMiddleware
                 return $handler($request, $options);
             }
 
-            $start = hrtime(true);
+            $start = Stopwatch::start();
 
             return $handler($request, $options)->then(
                 function (ResponseInterface $response) use ($request, $start): ResponseInterface {
-                    $this->recorder->record($this->client, $request, $response, $this->elapsed($start));
+                    $this->recorder->record($this->client, $request, $response, Stopwatch::elapsedMs($start));
 
                     return $response;
                 },
@@ -37,16 +37,11 @@ final readonly class GuzzleRecordingMiddleware
                     $response = $reason instanceof RequestException ? $reason->getResponse() : null;
                     $exception = $reason instanceof Throwable ? $reason : null;
 
-                    $this->recorder->record($this->client, $request, $response, $this->elapsed($start), $exception);
+                    $this->recorder->record($this->client, $request, $response, Stopwatch::elapsedMs($start), $exception);
 
                     return Create::rejectionFor($reason);
                 },
             );
         };
-    }
-
-    private function elapsed(int|float $start): float
-    {
-        return round((hrtime(true) - $start) / 1_000_000, 2);
     }
 }

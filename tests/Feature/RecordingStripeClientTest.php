@@ -93,3 +93,40 @@ it('wires stripe when capture is enabled', function (): void {
 
     expect(ApiRequestor::httpClient())->toBeInstanceOf(RecordingStripeClient::class);
 });
+
+it('still calls the inner client when a header cannot be recorded', function (): void {
+    $result = ['{}', 200, new CaseInsensitiveArray()];
+    $inner = Double::for(ClientInterface::class);
+    $inner->expects('request')->returns($result);
+
+    $returned = (new RecordingStripeClient($inner, $this->recorder))->request('post', 'https://api.stripe.test/v1/refunds', ["X-Bad: line\nbreak"], ['amount' => 1], false);
+
+    expect($returned)->toBe($result);
+});
+
+it('returns a result with an unrecordable status', function (): void {
+    $result = ['', 0, new CaseInsensitiveArray()];
+    $inner = Double::for(ClientInterface::class);
+    $inner->allows('request')->returns($result);
+
+    expect((new RecordingStripeClient($inner, $this->recorder))->request('get', 'https://api.stripe.test/v1/charges', [], [], false))->toBe($result);
+});
+
+it('does not wrap the stripe client twice', function (): void {
+    OpenObserveLogger::captureStripe();
+    $first = ApiRequestor::httpClient();
+
+    OpenObserveLogger::captureStripe();
+
+    expect(ApiRequestor::httpClient())->toBe($first);
+});
+
+it('wraps the currently configured stripe client', function (): void {
+    $inner = Double::for(ClientInterface::class);
+    $inner->allows('request')->returns(['{}', 200, new CaseInsensitiveArray()]);
+    ApiRequestor::setHttpClient($inner);
+
+    OpenObserveLogger::captureStripe();
+
+    expect(ApiRequestor::httpClient())->toBeInstanceOf(RecordingStripeClient::class);
+});
