@@ -4,30 +4,24 @@ declare(strict_types=1);
 
 namespace Motomedialab\OpenObserveLogger\Logging;
 
-use WeakMap;
 use Throwable;
 use Monolog\Handler\BufferHandler;
 
 final class BufferRegistry
 {
     /**
-     * @var WeakMap<BufferHandler, true>
+     * @var array<int, BufferHandler>
      */
-    private WeakMap $handlers;
-
-    public function __construct()
-    {
-        $this->handlers = new WeakMap();
-    }
+    private array $handlers = [];
 
     public function track(BufferHandler $handler): void
     {
-        $this->handlers[$handler] = true;
+        $this->handlers[] = $handler;
     }
 
     public function flush(): void
     {
-        foreach ($this->handlers as $handler => $tracked) {
+        foreach ($this->handlers as $handler) {
             try {
                 $handler->flush();
             } catch (Throwable $throwable) {

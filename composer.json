@@ -44,7 +44,6 @@
   },
   "autoload-dev": {
     "psr-4": {
-      "Motomedialab\\OpenObserveLogger\\": "src/",
       "Motomedialab\\OpenObserveLogger\\Tests\\": "tests/"
     }
   },

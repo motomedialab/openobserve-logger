@@ -8,9 +8,12 @@ use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
 use Monolog\Handler\NullHandler;
+use Illuminate\Queue\Jobs\SyncJob;
 use GuzzleHttp\Handler\MockHandler;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Queue\Events\JobFailed;
 use GuzzleHttp\Exception\ConnectException;
+use Illuminate\Queue\Events\JobExceptionOccurred;
 use Motomedialab\OpenObserveLogger\Logging\BufferRegistry;
 use Motomedialab\OpenObserveLogger\Tests\Fixtures\LogToOpenObserve;
 use Motomedialab\OpenObserveLogger\OpenObserveLoggerServiceProvider;
@@ -171,6 +174,49 @@ it('flushes buffers after a queued job', function (): void {
 
     expect($history)->toHaveCount(1)
         ->and(array_column(json_decode((string) $history[0]['request']->getBody(), true), 'message'))->toBe(['before the job', 'inside the job']);
+});
+
+it('flushes buffers when the app terminates', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200)], $history);
+    config(['openobserve-logger.url' => 'https://o2.example.test']);
+
+    Log::channel('openobserve')->info('x');
+    expect($history)->toHaveCount(0);
+
+    $this->app->terminate();
+
+    expect($history)->toHaveCount(1);
+});
+
+it('flushes buffers when a job throws or fails', function (string $event): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200)], $history);
+    config(['openobserve-logger.url' => 'https://o2.example.test']);
+
+    Log::channel('openobserve')->info('x');
+    expect($history)->toHaveCount(0);
+
+    event(new $event('sync', new SyncJob(app(), '{}', 'sync', 'default'), new RuntimeException('boom')));
+
+    expect($history)->toHaveCount(1);
+})->with([JobExceptionOccurred::class, JobFailed::class]);
+
+it('falls back to the package buffer limit when a channel sets one below 1', function (): void {
+    $history = [];
+    bindOpenObserveClient([new Response(200)], $history);
+    config([
+        'openobserve-logger.url' => 'https://o2.example.test',
+        'openobserve-logger.buffer_limit' => 2,
+        'logging.channels.unbounded' => ['driver' => 'openobserve', 'buffer_limit' => 0],
+    ]);
+
+    Log::channel('unbounded')->info('a');
+    Log::channel('unbounded')->info('b');
+    Log::channel('unbounded')->info('c');
+
+    expect($history)->toHaveCount(1)
+        ->and(json_decode((string) $history[0]['request']->getBody(), true))->toHaveCount(2);
 });
 
 it('keeps the default channel config serialisable', function (): void {
