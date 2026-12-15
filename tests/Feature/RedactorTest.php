@@ -5,9 +5,9 @@ declare(strict_types=1);
 use Motomedialab\OpenObserveLogger\Http\Redactor;
 
 it('redacts listed headers case-insensitively', function (): void {
-    $headers = resolve(Redactor::class)->headers(['Authorization' => ['Basic abc'], 'X-Algolia-API-Key' => ['k'], 'Accept' => ['application/json']]);
+    $headers = resolve(Redactor::class)->headers(['Authorization' => ['Basic abc'], 'X-Api-Key' => ['k'], 'Accept' => ['application/json']]);
 
-    expect($headers)->toBe(['Authorization' => ['[REDACTED]'], 'X-Algolia-API-Key' => ['[REDACTED]'], 'Accept' => ['application/json']]);
+    expect($headers)->toBe(['Authorization' => ['[REDACTED]'], 'X-Api-Key' => ['[REDACTED]'], 'Accept' => ['application/json']]);
 });
 
 it('redacts secrets in the query string', function (): void {

@@ -31,7 +31,7 @@ final readonly class BodyReader
             return ['body' => '[stream not captured]', 'bytes' => $size];
         }
 
-        $maxParseBytes = (int) $this->config->get('openobserve-logger.http.max_parse_bytes', 2097152);
+        $maxParseBytes = (int) $this->config->get('openobserve-logger.http.max_parse_bytes');
 
         if ($size !== null && $size > $maxParseBytes) {
             return ['body' => '[body too large to capture]', 'bytes' => $size];
@@ -86,7 +86,7 @@ final readonly class BodyReader
 
     private function truncate(string $body): string
     {
-        $maxBodyBytes = (int) $this->config->get('openobserve-logger.http.max_body_bytes', 65536);
+        $maxBodyBytes = (int) $this->config->get('openobserve-logger.http.max_body_bytes');
 
         if (strlen($body) <= $maxBodyBytes) {
             return $body;

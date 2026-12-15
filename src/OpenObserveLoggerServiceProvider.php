@@ -30,6 +30,7 @@ final class OpenObserveLoggerServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->mergeConfigFrom(__DIR__ . '/../config/openobserve-logger.php', 'openobserve-logger');
+        $this->fillMissingHttpConfig();
 
         if (! config()->has('logging.channels.openobserve')) {
             config()->set('logging.channels.openobserve', ['driver' => 'openobserve']);
@@ -46,7 +47,7 @@ final class OpenObserveLoggerServiceProvider extends ServiceProvider
         $this->app->singleton(OutboundRequestRecorder::class, fn (): OutboundRequestRecorder => new OutboundRequestRecorder(
             resolve(Redactor::class),
             resolve(BodyReader::class),
-            Log::channel(config('openobserve-logger.http.channel', 'openobserve')),
+            Log::channel(config('openobserve-logger.http.channel')),
         ));
 
         $this->callAfterResolving('log', function (LogManager $log): void {
@@ -67,6 +68,17 @@ final class OpenObserveLoggerServiceProvider extends ServiceProvider
         if (config('openobserve-logger.http.enabled')) {
             $this->captureHttpClient();
         }
+    }
+
+    private function fillMissingHttpConfig(): void
+    {
+        $defaults = require __DIR__ . '/../config/openobserve-logger.php';
+        $http = (array) config('openobserve-logger.http', []);
+        $redact = (array) ($http['redact'] ?? []);
+
+        $http['redact'] = $redact + $defaults['http']['redact'];
+
+        config()->set('openobserve-logger.http', $http + $defaults['http']);
     }
 
     private function captureHttpClient(): void

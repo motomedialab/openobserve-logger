@@ -15,8 +15,6 @@ final class CallsExampleApiThenThrowsJob implements ShouldQueue
     use Dispatchable;
     use Queueable;
 
-    public int $tries = 3;
-
     public function handle(): void
     {
         Http::get('https://api.example.test/from-failing-job');

@@ -18,6 +18,7 @@ use Illuminate\Http\Client\ConnectionException;
 use Motomedialab\OpenObserveLogger\Http\Redactor;
 use Illuminate\Http\Client\Events\ResponseReceived;
 use Motomedialab\OpenObserveLogger\Http\BodyReader;
+use Motomedialab\OpenObserveLogger\Logging\BufferRegistry;
 use Motomedialab\OpenObserveLogger\Http\OutboundRequestRecorder;
 use Motomedialab\OpenObserveLogger\OpenObserveLoggerServiceProvider;
 use Motomedialab\OpenObserveLogger\Tests\Fixtures\CallsExampleApiJob;
@@ -148,21 +149,31 @@ it('logs to the configured capture channel', function (): void {
     Http::fake(['api.example.test/*' => Http::response('ok')]);
 
     Http::get('https://api.example.test/ping');
-    resolve(Motomedialab\OpenObserveLogger\Logging\BufferRegistry::class)->flush();
+    resolve(BufferRegistry::class)->flush();
 
     expect($history)->toHaveCount(1)
         ->and((string) $history[0]['request']->getUri())->toBe('https://o2.example.test/api/default/outbound/_json')
         ->and(ingestedMessages($history))->toBe(['GET api.example.test/ping 200']);
 });
 
-it('falls back to defaults when the published config has no http section', function (): void {
-    config(['openobserve-logger.http' => ['enabled' => true]]);
+it('keeps default redaction when the published config has a partial http section', function (): void {
+    $published = ['enabled' => true, 'channel' => 'audit'];
+    config(['openobserve-logger' => ['http' => $published]]);
+    (new OpenObserveLoggerServiceProvider($this->app))->register();
     $testHandler = new TestHandler();
     $recorder = new OutboundRequestRecorder(resolve(Redactor::class), resolve(BodyReader::class), new Logger('outbound', [$testHandler]));
 
-    $recorder->record('laravel-http', new Request('POST', 'https://api.example.test/a', ['Content-Type' => 'application/json'], '{"a":1}'), new Response(200, ['Content-Type' => 'application/json'], '{"b":2}'), 1.0);
+    $recorder->record(
+        'laravel-http',
+        new Request('POST', 'https://api.example.test/a', ['Authorization' => 'Bearer t', 'Content-Type' => 'application/json'], '{"password":"p"}'),
+        new Response(200),
+        1.0,
+    );
 
-    expect($testHandler->getRecords()[0]->context['response']['body'])->toBe('{"b":2}');
+    $context = $testHandler->getRecords()[0]->context['request'];
+
+    expect($context['headers']['Authorization'])->toBe(['[REDACTED]'])
+        ->and(json_decode($context['body'], true))->toBe(['password' => '[REDACTED]']);
 });
 
 it('does not register the listener when disabled at boot', function (): void {

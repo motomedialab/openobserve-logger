@@ -204,7 +204,7 @@ it('flushes buffers when a job throws or fails', function (string $event): void 
 
 it('falls back to the package buffer limit when a channel sets one below 1', function (): void {
     $history = [];
-    bindOpenObserveClient([new Response(200)], $history);
+    bindOpenObserveClient([new Response(200), new Response(200)], $history);
     config([
         'openobserve-logger.url' => 'https://o2.example.test',
         'openobserve-logger.buffer_limit' => 2,

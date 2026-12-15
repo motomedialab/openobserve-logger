@@ -20,10 +20,19 @@ use Motomedialab\OpenObserveLogger\Http\BodyReader;
 use Motomedialab\OpenObserveLogger\Http\OutboundRequestRecorder;
 
 beforeEach(function (): void {
+    $this->originalArgv = $_SERVER['argv'] ?? null;
     config(['openobserve-logger.http.enabled' => true]);
 
     $this->testHandler = new TestHandler();
     $this->recorder = new OutboundRequestRecorder(resolve(Redactor::class), resolve(BodyReader::class), new Logger('outbound', [$this->testHandler]));
+});
+
+afterEach(function (): void {
+    if ($this->originalArgv === null) {
+        unset($_SERVER['argv']);
+    } else {
+        $_SERVER['argv'] = $this->originalArgv;
+    }
 });
 
 it('logs a successful call at info with redacted request and response', function (): void {
@@ -169,11 +178,11 @@ it('uses the hidden openobserve trace id', function (): void {
 });
 
 it('records a job origin from the hidden context', function (): void {
-    Context::addHidden('openobserve_job', 'App\\Jobs\\SyncStock');
+    Context::addHidden('openobserve_job', 'Tests\\Fixtures\\SyncStock');
 
     $this->recorder->record('laravel-http', new Request('GET', 'https://api.example.test/one'), new Response(200), 1.0);
 
-    expect($this->testHandler->getRecords()[0]->context['origin'])->toBe(['type' => 'job', 'name' => 'App\\Jobs\\SyncStock']);
+    expect($this->testHandler->getRecords()[0]->context['origin'])->toBe(['type' => 'job', 'name' => 'Tests\\Fixtures\\SyncStock']);
 });
 
 it('records the console command as the origin', function (): void {
