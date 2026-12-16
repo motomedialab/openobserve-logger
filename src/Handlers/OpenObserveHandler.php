@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Motomedialab\OpenObserveLogger\Logging;
+namespace Motomedialab\OpenObserveLogger\Handlers;
 
 use Override;
 use Throwable;
@@ -15,6 +15,9 @@ use GuzzleHttp\ClientInterface;
 use Psr\Http\Message\ResponseInterface;
 use Monolog\Formatter\FormatterInterface;
 use Monolog\Handler\AbstractProcessingHandler;
+use Motomedialab\OpenObserveLogger\Services\Cooldown;
+use Motomedialab\OpenObserveLogger\Reporters\EmergencyReporter;
+use Motomedialab\OpenObserveLogger\Formatters\OpenObserveFormatter;
 
 final class OpenObserveHandler extends AbstractProcessingHandler
 {

@@ -17,10 +17,10 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Context;
 use Illuminate\Http\Request as HttpRequest;
 use Illuminate\Http\Client\ConnectionException;
-use Motomedialab\OpenObserveLogger\Http\Redactor;
-use Motomedialab\OpenObserveLogger\Http\BodyReader;
 use Motomedialab\OpenObserveLogger\OpenObserveLogger;
-use Motomedialab\OpenObserveLogger\Http\OutboundRequestRecorder;
+use Motomedialab\OpenObserveLogger\Services\Redactor;
+use Motomedialab\OpenObserveLogger\Services\BodyReader;
+use Motomedialab\OpenObserveLogger\Services\OutboundRequestRecorder;
 
 beforeEach(function (): void {
     $this->originalArgv = $_SERVER['argv'] ?? null;

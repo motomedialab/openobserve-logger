@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Motomedialab\OpenObserveLogger\Http;
+namespace Motomedialab\OpenObserveLogger\Services;
 
 use Psr\Http\Message\StreamInterface;
 use Illuminate\Contracts\Config\Repository;

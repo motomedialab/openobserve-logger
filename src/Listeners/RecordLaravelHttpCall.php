@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Motomedialab\OpenObserveLogger\Http\Listeners;
+namespace Motomedialab\OpenObserveLogger\Listeners;
 
 use Throwable;
 use Illuminate\Container\Container;
@@ -10,9 +10,9 @@ use Illuminate\Http\Client\Request;
 use Illuminate\Http\Client\Events\RequestSending;
 use Illuminate\Http\Client\Events\ConnectionFailed;
 use Illuminate\Http\Client\Events\ResponseReceived;
-use Motomedialab\OpenObserveLogger\Http\PendingRequestTimer;
-use Motomedialab\OpenObserveLogger\Http\CaptureFailureReporter;
-use Motomedialab\OpenObserveLogger\Http\OutboundRequestRecorder;
+use Motomedialab\OpenObserveLogger\Support\PendingRequestTimer;
+use Motomedialab\OpenObserveLogger\Reporters\CaptureFailureReporter;
+use Motomedialab\OpenObserveLogger\Services\OutboundRequestRecorder;
 
 /**
  * Resolves its services from the current container rather than the event dispatcher's, which Octane clones for each request.

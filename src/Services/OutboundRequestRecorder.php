@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Motomedialab\OpenObserveLogger\Http;
+namespace Motomedialab\OpenObserveLogger\Services;
 
 use Closure;
 use Throwable;
@@ -17,7 +17,10 @@ use Illuminate\Contracts\Auth\Factory;
 use Psr\Http\Message\RequestInterface;
 use Illuminate\Support\Facades\Context;
 use Psr\Http\Message\ResponseInterface;
+use Motomedialab\OpenObserveLogger\Enums\Outcome;
 use Motomedialab\OpenObserveLogger\OpenObserveLogger;
+use Motomedialab\OpenObserveLogger\Support\JobOriginStack;
+use Motomedialab\OpenObserveLogger\Reporters\CaptureFailureReporter;
 
 final readonly class OutboundRequestRecorder
 {

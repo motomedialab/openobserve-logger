@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Motomedialab\OpenObserveLogger\Http;
+namespace Motomedialab\OpenObserveLogger\Support;
 
 final class RedactionDefaults
 {

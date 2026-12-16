@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Motomedialab\OpenObserveLogger\Http;
+namespace Motomedialab\OpenObserveLogger\Clients;
 
 use Throwable;
 use Stripe\Util\Util;
@@ -12,6 +12,9 @@ use Illuminate\Container\Container;
 use Psr\Http\Message\RequestInterface;
 use Stripe\HttpClient\ClientInterface;
 use Stripe\Exception\ApiConnectionException;
+use Motomedialab\OpenObserveLogger\Support\Stopwatch;
+use Motomedialab\OpenObserveLogger\Reporters\CaptureFailureReporter;
+use Motomedialab\OpenObserveLogger\Services\OutboundRequestRecorder;
 
 final readonly class RecordingStripeClient implements ClientInterface
 {

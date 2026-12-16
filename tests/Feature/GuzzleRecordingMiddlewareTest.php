@@ -13,11 +13,11 @@ use Monolog\Handler\TestHandler;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Exception\RequestException;
-use Motomedialab\OpenObserveLogger\Http\Redactor;
-use Motomedialab\OpenObserveLogger\Http\BodyReader;
 use Motomedialab\OpenObserveLogger\OpenObserveLogger;
-use Motomedialab\OpenObserveLogger\Http\OutboundRequestRecorder;
-use Motomedialab\OpenObserveLogger\Http\GuzzleRecordingMiddleware;
+use Motomedialab\OpenObserveLogger\Services\Redactor;
+use Motomedialab\OpenObserveLogger\Services\BodyReader;
+use Motomedialab\OpenObserveLogger\Services\OutboundRequestRecorder;
+use Motomedialab\OpenObserveLogger\Middleware\GuzzleRecordingMiddleware;
 
 beforeEach(function (): void {
     config(['openobserve-logger.http.enabled' => true]);

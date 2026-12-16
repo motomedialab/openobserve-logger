@@ -17,18 +17,18 @@ use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Http\Client\Events\RequestSending;
 use Illuminate\Queue\Events\JobExceptionOccurred;
-use Motomedialab\OpenObserveLogger\Http\Redactor;
 use Illuminate\Http\Client\Events\ConnectionFailed;
 use Illuminate\Http\Client\Events\ResponseReceived;
-use Motomedialab\OpenObserveLogger\Http\BodyReader;
-use Motomedialab\OpenObserveLogger\Http\JobOriginStack;
+use Motomedialab\OpenObserveLogger\Services\Redactor;
+use Motomedialab\OpenObserveLogger\Services\BodyReader;
 use Illuminate\Contracts\Foundation\CachesConfiguration;
-use Motomedialab\OpenObserveLogger\Logging\BufferRegistry;
-use Motomedialab\OpenObserveLogger\Http\PendingRequestTimer;
-use Motomedialab\OpenObserveLogger\Logging\EmergencyReporter;
-use Motomedialab\OpenObserveLogger\Http\OutboundRequestRecorder;
-use Motomedialab\OpenObserveLogger\Logging\CreateOpenObserveLogger;
-use Motomedialab\OpenObserveLogger\Http\Listeners\RecordLaravelHttpCall;
+use Motomedialab\OpenObserveLogger\Support\BufferRegistry;
+use Motomedialab\OpenObserveLogger\Support\JobOriginStack;
+use Motomedialab\OpenObserveLogger\Reporters\EmergencyReporter;
+use Motomedialab\OpenObserveLogger\Support\PendingRequestTimer;
+use Motomedialab\OpenObserveLogger\Actions\CreateOpenObserveLogger;
+use Motomedialab\OpenObserveLogger\Listeners\RecordLaravelHttpCall;
+use Motomedialab\OpenObserveLogger\Services\OutboundRequestRecorder;
 
 final class OpenObserveLoggerServiceProvider extends ServiceProvider
 {

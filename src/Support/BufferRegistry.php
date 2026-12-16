@@ -2,11 +2,12 @@
 
 declare(strict_types=1);
 
-namespace Motomedialab\OpenObserveLogger\Logging;
+namespace Motomedialab\OpenObserveLogger\Support;
 
 use Throwable;
 use WeakReference;
 use Monolog\Handler\BufferHandler;
+use Motomedialab\OpenObserveLogger\Reporters\EmergencyReporter;
 
 /**
  * Holds buffers weakly, so channels that are built on demand or forgotten can be freed in long-running processes.

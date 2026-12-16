@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Motomedialab\OpenObserveLogger\Logging;
+namespace Motomedialab\OpenObserveLogger\Services;
 
 use Throwable;
 use Illuminate\Support\Carbon;

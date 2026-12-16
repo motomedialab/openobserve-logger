@@ -10,11 +10,11 @@ use Illuminate\Support\Facades\Log;
 use Stripe\Util\CaseInsensitiveArray;
 use Stripe\HttpClient\ClientInterface;
 use Stripe\Exception\ApiConnectionException;
-use Motomedialab\OpenObserveLogger\Http\Redactor;
-use Motomedialab\OpenObserveLogger\Http\BodyReader;
 use Motomedialab\OpenObserveLogger\OpenObserveLogger;
-use Motomedialab\OpenObserveLogger\Http\RecordingStripeClient;
-use Motomedialab\OpenObserveLogger\Http\OutboundRequestRecorder;
+use Motomedialab\OpenObserveLogger\Services\Redactor;
+use Motomedialab\OpenObserveLogger\Services\BodyReader;
+use Motomedialab\OpenObserveLogger\Clients\RecordingStripeClient;
+use Motomedialab\OpenObserveLogger\Services\OutboundRequestRecorder;
 
 beforeEach(function (): void {
     config(['openobserve-logger.http.enabled' => true]);
