@@ -2,13 +2,17 @@
 
 declare(strict_types=1);
 
-namespace Motomedialab\OpenObserveLogger\Logging;
+namespace Motomedialab\OpenObserveLogger\Actions;
 
 use Monolog\Logger;
 use GuzzleHttp\ClientInterface;
 use Monolog\Handler\NullHandler;
 use Monolog\Handler\BufferHandler;
 use Monolog\Handler\HandlerInterface;
+use Motomedialab\OpenObserveLogger\Services\Cooldown;
+use Motomedialab\OpenObserveLogger\Support\BufferRegistry;
+use Motomedialab\OpenObserveLogger\Handlers\OpenObserveHandler;
+use Motomedialab\OpenObserveLogger\Reporters\EmergencyReporter;
 
 final class CreateOpenObserveLogger
 {

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-use Motomedialab\OpenObserveLogger\Http\Redactor;
+use Motomedialab\OpenObserveLogger\Services\Redactor;
 
 it('redacts listed headers case-insensitively', function (): void {
     $headers = resolve(Redactor::class)->headers(['Authorization' => ['Basic abc'], 'X-Api-Key' => ['k'], 'Accept' => ['application/json']]);

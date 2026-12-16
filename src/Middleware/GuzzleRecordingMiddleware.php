@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Motomedialab\OpenObserveLogger\Http;
+namespace Motomedialab\OpenObserveLogger\Middleware;
 
 use Closure;
 use Throwable;
@@ -12,6 +12,9 @@ use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use GuzzleHttp\Promise\PromiseInterface;
 use GuzzleHttp\Exception\RequestException;
+use Motomedialab\OpenObserveLogger\Support\Stopwatch;
+use Motomedialab\OpenObserveLogger\Reporters\CaptureFailureReporter;
+use Motomedialab\OpenObserveLogger\Services\OutboundRequestRecorder;
 
 final readonly class GuzzleRecordingMiddleware
 {

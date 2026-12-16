@@ -2,12 +2,13 @@
 
 declare(strict_types=1);
 
-namespace Motomedialab\OpenObserveLogger\Http;
+namespace Motomedialab\OpenObserveLogger\Services;
 
 use stdClass;
 use JsonException;
 use Psr\Http\Message\UriInterface;
 use Illuminate\Contracts\Config\Repository;
+use Motomedialab\OpenObserveLogger\Support\RedactionDefaults;
 
 final readonly class Redactor
 {

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Motomedialab\OpenObserveLogger\Logging;
+namespace Motomedialab\OpenObserveLogger\Reporters;
 
 use Throwable;
 use Monolog\Level;

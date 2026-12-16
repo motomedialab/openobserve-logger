@@ -13,10 +13,10 @@ use Stripe\HttpClient\CurlClient;
 use Psr\Http\Message\RequestInterface;
 use Stripe\HttpClient\ClientInterface;
 use Psr\Http\Message\ResponseInterface;
-use Motomedialab\OpenObserveLogger\Logging\BufferRegistry;
-use Motomedialab\OpenObserveLogger\Http\RecordingStripeClient;
-use Motomedialab\OpenObserveLogger\Http\CaptureFailureReporter;
-use Motomedialab\OpenObserveLogger\Http\GuzzleRecordingMiddleware;
+use Motomedialab\OpenObserveLogger\Support\BufferRegistry;
+use Motomedialab\OpenObserveLogger\Clients\RecordingStripeClient;
+use Motomedialab\OpenObserveLogger\Reporters\CaptureFailureReporter;
+use Motomedialab\OpenObserveLogger\Middleware\GuzzleRecordingMiddleware;
 
 final class OpenObserveLogger
 {

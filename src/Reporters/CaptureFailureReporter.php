@@ -2,10 +2,9 @@
 
 declare(strict_types=1);
 
-namespace Motomedialab\OpenObserveLogger\Http;
+namespace Motomedialab\OpenObserveLogger\Reporters;
 
 use Throwable;
-use Motomedialab\OpenObserveLogger\Logging\EmergencyReporter;
 
 /**
  * Reports HTTP capture failures to the emergency log, once per distinct failure per process,

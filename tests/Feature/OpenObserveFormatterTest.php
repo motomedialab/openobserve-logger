@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 use Monolog\Level;
 use Monolog\LogRecord;
-use Motomedialab\OpenObserveLogger\Logging\OpenObserveFormatter;
+use Motomedialab\OpenObserveLogger\Formatters\OpenObserveFormatter;
 
 function logRecord(string $message = 'hello', array $context = [], array $extra = []): LogRecord
 {

@@ -5,7 +5,7 @@ declare(strict_types=1);
 use JMac\Testing\Double;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Contracts\Cache\Factory;
-use Motomedialab\OpenObserveLogger\Logging\Cooldown;
+use Motomedialab\OpenObserveLogger\Services\Cooldown;
 
 const COOLDOWN_ENDPOINT = 'https://o2.example.test/api/default/default/_json';
 
